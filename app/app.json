@@ -1,0 +1,28 @@
+{
+  "agentName": "宠物拍照",
+  "agentDesc": "全语音控制宠物档案查询/新建、ImageCapture 拍照多轮语音日记与双控录像生成宠物成长主题片。",
+  "pages": [
+    "pages/index/index"
+  ],
+  "widgets": [
+    {
+      "path": "widgets/pet-card/index",
+      "family": "1x2",
+      "placement": "persistent",
+      "displayName": "宠物拍照档案",
+      "description": "实时显示当前关联宠物档案、最新成长记录与档案数量。"
+    }
+  ],
+  "permissions": [
+    "CAMERA",
+    "RECORD_AUDIO",
+    "GEOLOCATION",
+    "INTERNET"
+  ],
+  "window": {
+    "navigationBarTitleText": "宠物拍照",
+    "viewport": {
+      "width": "device-width"
+    }
+  }
+}

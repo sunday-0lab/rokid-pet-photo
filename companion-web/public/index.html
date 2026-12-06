@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PET ATELIER · Rokid 宠物时光明信片与成长画册</title>
+  <meta name="description" content="Rokid Glasses AIUI 独立宠物拍照配套艺术画册工作台：电脑建档与扫码云端配对、一句话语音提炼关键词、3D正反翻转实体成长明信片、成长时间轴与 12s 胶片影院。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <header class="masthead-bar">
+    <div class="masthead-inner">
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">PA</span>
+        <div>
+          <span class="brand-edition mono">VOL. 02 · ROKID GLASSES AIUI ARCHIVE</span>
+          <strong class="brand-wordmark">宠物时光画册 · PET ATELIER</strong>
+        </div>
+      </div>
+
+      <nav class="atelier-nav" aria-label="画册视图切换">
+        <button class="nav-link is-active" type="button" data-tab="postcards">时光明信片</button>
+        <button class="nav-link" type="button" data-tab="timeline">成长时间轴</button>
+        <button class="nav-link" type="button" data-tab="cinema">12s 胶片影院</button>
+        <button class="nav-link" type="button" data-tab="cloud">建档与云端配对</button>
+      </nav>
+
+      <div class="masthead-tools">
+        <div class="live-chip" id="sseStatus">
+          <span class="live-dot"></span>
+          <span id="sseStatusText">SSE 同步中</span>
+        </div>
+        <button id="btnOpenGlassesModal" class="glasses-launch-btn" type="button">
+          <span class="glasses-dot" aria-hidden="true"></span>
+          眼镜 480×352 实机预览
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="atelier-main">
+    <!-- ==================== TAB 1: POSTCARD ATELIER (HERO + GALLERY) ==================== -->
+    <section id="tab-postcards" class="tab-view">
+      <!-- Pet Switcher Ribbon -->
+      <div class="roster-ribbon">
+        <span class="ribbon-label mono">ARCHIVE INDEX</span>
+        <div id="petSelectorStrip" class="roster-pills"></div>
+      </div>
+
+      <!-- Editorial Hero Spread: Left Dossier + Right 3D Collectible Postcard -->
+      <section class="hero-spread" aria-label="精选宠物档案与实体3D明信片">
+        <article class="dossier-column">
+          <div class="dossier-eyebrow mono" id="heroDossierCode">ARCHIVE NO.01 · CLOUD SYNCED</div>
+          <div class="dossier-title-row">
+            <h1 id="heroPetName">小杜</h1>
+            <span class="dossier-days mono" id="heroPetDays">相伴第 602 天</span>
+          </div>
+          <p class="dossier-subline" id="heroPetSubline">边境牧羊犬 · 弟弟 · 1岁8个月 · 16.5kg</p>
+
+          <div class="dossier-portrait-row">
+            <figure class="contact-portrait">
+              <img id="heroPetAvatar" src="/assets/pet-xiaodu.jpg" alt="宠物档案肖像" />
+              <figcaption class="mono" id="heroPetTheme">森系胶片明信片</figcaption>
+            </figure>
+            <div class="dossier-specs">
+              <div class="spec-row">
+                <span class="spec-k mono">COAT / 毛色</span>
+                <span class="spec-v" id="heroPetCoat">经典黑白</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k mono">BIRTHDAY</span>
+                <span class="spec-v mono" id="heroPetBirthday">2025-04-12</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k mono">OWNER</span>
+                <span class="spec-v" id="heroPetOwner">林先生</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k mono">POSTCARDS</span>
+                <span class="spec-v mono" id="heroPetCardCount">01 枚已封存</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="dossier-traits" id="heroPetTraits"></div>
+
+          <div class="dossier-actions">
+            <button id="btnFlipHeroCard" class="btn-ink" type="button">翻转明信片背面</button>
+            <button id="btnExportHeroPng" class="btn-paper" type="button">导出高清明信片 PNG</button>
+          </div>
+        </article>
+
+        <!-- 3D Flippable Physical Collectible Postcard -->
+        <div class="postcard-stage">
+          <div class="postcard-3d" id="heroPostcard3d" tabindex="0" role="button" aria-label="点击翻转实体成长明信片正反面">
+            <!-- FRONT FACE -->
+            <div class="pc-face pc-front">
+              <div class="pc-photo-mat">
+                <img id="heroCardImg" src="/assets/pet-xiaodu.jpg" alt="明信片正面照片" />
+                <span class="pc-corner-badge mono" id="heroCardActivity">日常遛狗</span>
+              </div>
+              <div class="pc-front-caption">
+                <div class="pc-front-left">
+                  <span class="pc-issue mono" id="heroCardIssue">NO.014</span>
+                  <strong class="pc-front-title" id="heroCardFrontTitle">小杜 · 植物园木栈道草坪</strong>
+                </div>
+                <span class="pc-front-date mono" id="heroCardDate">2026.12.05</span>
+              </div>
+            </div>
+
+            <!-- BACK FACE (Vintage Collectible Airmail Postcard) -->
+            <div class="pc-face pc-back">
+              <div class="pc-back-top">
+                <span class="pc-airmail mono">PAR AVION · PET GROWTH POSTCARD</span>
+                <span class="pc-back-serial mono" id="heroCardBackSerial">NO.014 · DAY 602</span>
+              </div>
+
+              <div class="pc-back-grid">
+                <div class="pc-back-left">
+                  <div class="pc-stamp-tags" id="heroCardKeywords"></div>
+                  <blockquote class="pc-hand-quote" id="heroCardQuote">
+                    “落日穿过木栈道草坪，小杜端坐于光影里，记录相伴第 602 天的清澈眼神。”
+                  </blockquote>
+                  <p class="pc-raw-speech" id="heroCardRawSpeech"></p>
+                  <div class="pc-geo-foot mono" id="heroCardGeo">
+                    30.25961°N, 120.13026°E · 杭州市西湖区植物园
+                  </div>
+                </div>
+
+                <div class="pc-back-divider" aria-hidden="true"></div>
+
+                <div class="pc-back-right">
+                  <div class="pc-postal-zone">
+                    <div class="postmark-ring" aria-hidden="true">
+                      <span class="pm-city mono">HANGZHOU</span>
+                      <span class="pm-date mono" id="heroPostmarkDate">2026.12.05</span>
+                      <span class="pm-day mono" id="heroPostmarkDay">DAY 602</span>
+                    </div>
+                    <div class="perforated-stamp">
+                      <span class="stamp-val mono">ROKID</span>
+                      <img id="heroStampThumb" src="/assets/pet-xiaodu.jpg" alt="邮票缩略图" />
+                      <span class="stamp-sub mono">AIR MAIL</span>
+                    </div>
+                  </div>
+
+                  <div class="address-lines">
+                    <div class="addr-line"><span class="mono">TO</span><strong id="heroAddrTo">永远快乐的小杜</strong></div>
+                    <div class="addr-line"><span class="mono">BREED</span><span id="heroAddrBreed">边境牧羊犬 · 1岁8个月</span></div>
+                    <div class="addr-line"><span class="mono">MOOD</span><span id="heroAddrMood">开心撒欢</span></div>
+                    <div class="addr-line"><span class="mono">FROM</span><span id="heroAddrFrom">林先生的 Rokid 眼镜</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="stage-hint mono">CLICK POSTCARD TO FLIP FRONT / BACK · 点击明信片翻转正反面</p>
+        </div>
+      </section>
+
+      <!-- Curated Gallery of All Postcards -->
+      <section class="gallery-section" aria-label="全部明信片收藏画廊">
+        <div class="section-bar">
+          <div>
+            <span class="section-eyebrow mono">COLLECTIBLE POSTCARD GALLERY</span>
+            <h2 id="galleryTitle">全部时光明信片收藏</h2>
+          </div>
+          <span class="section-counter mono" id="galleryCounter">04 POSTCARDS</span>
+        </div>
+        <div id="postcardGalleryGrid" class="postcard-grid"></div>
+      </section>
+    </section>
+
+    <!-- ==================== TAB 2: GROWTH TIMELINE ==================== -->
+    <section id="tab-timeline" class="tab-view is-hidden">
+      <div class="section-bar">
+        <div>
+          <span class="section-eyebrow mono">CHRONOLOGICAL MILESTONES &amp; MOOD RHYTHM</span>
+          <h2>宠物成长时光轴</h2>
+        </div>
+        <span class="section-counter mono">AUTO-EXTRACTED FROM VOICE KEYWORDS</span>
+      </div>
+
+      <div class="timeline-summary" id="timelineSummary"></div>
+      <div class="timeline-stream" id="timelineStream"></div>
+    </section>
+
+    <!-- ==================== TAB 3: 12S DARKROOM CINEMA ==================== -->
+    <section id="tab-cinema" class="tab-view is-hidden">
+      <div class="darkroom-theater">
+        <div class="darkroom-head">
+          <div>
+            <span class="darkroom-kicker mono">DARKROOM PROJECTION · 12S AI AUTO-CUT</span>
+            <h2 id="reelTitle">小杜与伙伴们 · 冬日时光胶片集</h2>
+            <p id="reelSubtitle">植物园木栈道 · 暖阳燕麦泡泡浴 · 西溪落日草坪 · 成长定格</p>
+          </div>
+          <div class="darkroom-actions">
+            <button id="btnReelPlay" class="btn-brass" type="button">播放 12s 胶片短片</button>
+            <button id="btnReelExport" class="btn-dark-outline" type="button">导出影院封面 PNG</button>
+          </div>
+        </div>
+
+        <div class="theater-screen">
+          <canvas id="petReelCanvas" width="1280" height="720"></canvas>
+          <span class="theater-timecode mono" id="reelTimecode">00.0s / 12.0s</span>
+        </div>
+
+        <div class="theater-scrubber">
+          <input id="reelRange" type="range" min="0" max="12" step="0.05" value="0" aria-label="短片时间轴" />
+        </div>
+
+        <div class="filmstrip-wrap">
+          <div class="sprocket-row" aria-hidden="true"></div>
+          <div id="filmstripChapters" class="filmstrip-grid"></div>
+          <div class="sprocket-row" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: CLOUD ARCHIVE & GLASSES QR PAIRING ==================== -->
+    <section id="tab-cloud" class="tab-view is-hidden">
+      <div class="cloud-grid">
+        <!-- Left: Full Computer Pet Profile Studio -->
+        <section class="atelier-panel">
+          <div class="panel-head">
+            <div>
+              <span class="section-eyebrow mono">COMPUTER ARCHIVE STUDIO</span>
+              <h2>电脑端建档与档案管理</h2>
+              <p class="panel-desc">在电脑上一次把宠物姓名、别称、生日、体重与特征建好；眼镜端无需输入文字，直接喊出宠物名字即可秒调全部资料。</p>
+            </div>
+            <button id="btnNewPetReset" class="btn-paper" type="button">+ 新建空白档案</button>
+          </div>
+
+          <div id="cloudPetChips" class="cloud-pet-chips"></div>
+
+          <form id="petDossierForm" class="dossier-form">
+            <input id="fieldPetId" type="hidden" />
+            <div class="form-row-2">
+              <label>
+                <span>宠物姓名 *</span>
+                <input id="fieldPetName" type="text" required placeholder="例如：小杜" />
+              </label>
+              <label>
+                <span>语音别称（防同音字，空格分隔）</span>
+                <input id="fieldPetAliases" type="text" placeholder="例如：杜杜 小度" />
+              </label>
+            </div>
+            <div class="form-row-3">
+              <label>
+                <span>品种</span>
+                <input id="fieldPetBreed" type="text" placeholder="例如：边境牧羊犬" />
+              </label>
+              <label>
+                <span>性别</span>
+                <select id="fieldPetGender">
+                  <option value="弟弟">弟弟</option>
+                  <option value="妹妹">妹妹</option>
+                </select>
+              </label>
+              <label>
+                <span>体重</span>
+                <input id="fieldPetWeight" type="text" placeholder="例如：16.5kg" />
+              </label>
+            </div>
+            <div class="form-row-3">
+              <label>
+                <span>出生/到家日期</span>
+                <input id="fieldPetBirthday" type="date" value="2025-04-12" />
+              </label>
+              <label>
+                <span>毛色特征</span>
+                <input id="fieldPetCoat" type="text" placeholder="例如：经典黑白" />
+              </label>
+              <label>
+                <span>主人落款</span>
+                <input id="fieldPetOwner" type="text" placeholder="例如：林先生" />
+              </label>
+            </div>
+            <div class="form-row-2">
+              <label>
+                <span>默认高频项目</span>
+                <select id="fieldPetScene">
+                  <option value="日常遛狗">日常遛狗</option>
+                  <option value="洗护美容">洗护美容</option>
+                  <option value="行为训练">行为训练</option>
+                  <option value="草坪玩耍">草坪玩耍</option>
+                  <option value="健康体检">健康体检</option>
+                </select>
+              </label>
+              <label>
+                <span>明信片版式主题</span>
+                <input id="fieldPetTheme" type="text" placeholder="例如：森系胶片明信片" />
+              </label>
+            </div>
+            <label>
+              <span>核心性格/外貌标签（空格分隔）</span>
+              <input id="fieldPetTraits" type="text" placeholder="例如：黑白花纹 琥珀双眸 接飞盘达人" />
+            </label>
+            <div class="form-footer">
+              <button class="btn-ink" type="submit">保存宠物档案并同步云端</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Right: Foolproof Cloud & QR Pairing Guide -->
+        <section class="atelier-panel">
+          <div class="panel-head">
+            <div>
+              <span class="section-eyebrow mono">GLASSES PAIRING · 扫码即连</span>
+              <h2>眼镜配对二维码与云端设置</h2>
+              <p class="panel-desc">眼镜里喊一句「扫码配对」，看一眼下方二维码即自动记住服务器地址，无需改代码或重新打包。</p>
+            </div>
+          </div>
+
+          <div class="pairing-box">
+            <div class="qr-frame">
+              <canvas id="pairQrCanvas" width="212" height="212"></canvas>
+              <span class="mono qr-caption">ROKID GLASSES PAIR QR</span>
+            </div>
+            <div class="pairing-meta">
+              <div class="pair-step">
+                <span class="step-num mono">01</span>
+                <div>
+                  <strong>同 Wi-Fi 测试（默认自动识别）</strong>
+                  <p class="mono pair-url" id="lanUrlText">http://127.0.0.1:8788</p>
+                </div>
+              </div>
+              <div class="pair-step">
+                <span class="step-num mono">02</span>
+                <div>
+                  <strong>户外遛狗公网地址（可选）</strong>
+                  <p>部署到云服务器或开启公网 HTTPS 映射后填在下方，眼镜扫一次即永久支持 4G/5G 户外实时同步。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <form id="cloudConfigForm" class="cloud-config-form">
+            <label>
+              <span>公网云端网址（留空则使用当前局域网地址）</span>
+              <input id="fieldPublicUrl" type="url" placeholder="例如：https://pet.yourdomain.com" />
+            </label>
+            <label>
+              <span>配对校验口令（Pair Token）</span>
+              <input id="fieldPairToken" type="text" value="ROKID-PET-2026" />
+            </label>
+            <div class="form-footer">
+              <button class="btn-ink" type="submit">更新云端配置并刷新二维码</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== ROKID GLASSES 480x352 LIVE OPTICAL SIMULATOR MODAL ==================== -->
+  <div id="glassesModal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-label="Rokid 眼镜 480x352 单绿实机联调器">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <span class="section-eyebrow mono">ROKID GLASSES · MONOCHROME-GREEN 480×352 LIVE SIMULATOR</span>
+          <h2>单绿精密光学 HUD 实机联调（调档 → 拍照一句话提取关键词 → 明信片单绿预览 → 方案A录像）</h2>
+        </div>
+        <div class="modal-head-actions">
+          <button id="btnSimReset" class="btn-paper" type="button">重启回「请报宠物姓名」</button>
+          <button id="btnCloseGlassesModal" class="btn-ink" type="button">关闭</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <div class="glasses-housing">
+          <div class="housing-top mono">
+            <span>WAVEGUIDE · #40FF5E ONLY</span>
+            <span>480 × 352 PX · INK 0.21</span>
+          </div>
+          <canvas id="glassesHudCanvas" width="480" height="352"></canvas>
+          <div class="temple-row">
+            <button class="t-key" type="button" data-key="Wake">唤醒和乐奇</button>
+            <button class="t-key" type="button" data-key="ArrowUp">镜腿 ↑</button>
+            <button class="t-key" type="button" data-key="ArrowDown">镜腿 ↓</button>
+            <button class="t-key t-key-main" type="button" data-key="Enter">右侧确认键</button>
+            <button class="t-key" type="button" data-key="Backspace">右侧返回键</button>
+          </div>
+        </div>
+
+        <div class="sim-controls">
+          <div class="sim-tts-card">
+            <span class="mono sim-kicker">SYSTEM TTS (防回声播完开麦)</span>
+            <p id="simPromptText">欢迎使用宠物拍照，请报宠物姓名。</p>
+          </div>
+
+          <div class="sim-chip-wrap">
+            <span class="mono sim-kicker">快捷语音测试（真实调用云端 API 并经 SSE 刷新画册）</span>
+            <div id="simQuickChips" class="sim-chip-grid"></div>
+          </div>
+
+          <form id="simInputForm" class="sim-input-form">
+            <input id="simVoiceInput" type="text" placeholder="自由输入语音，例如：小杜 / 进行拍照 / 小杜吹毛很乖奖励了冻干 / 保留 / 开始录像..." autocomplete="off" />
+            <button class="btn-ink" type="submit">发送语音</button>
+          </form>
+
+          <div class="sim-log-card">
+            <span class="mono sim-kicker">CLOUD-EDGE TELEMETRY LOG</span>
+            <div id="simLogBox" class="sim-log-box mono"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/qr-encoder.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

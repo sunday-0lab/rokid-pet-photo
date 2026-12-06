@@ -1,0 +1,16 @@
+/* Rokid AIUI Monochrome-Green Scientific Interface Tokens (480x352) */
+:root {
+  --mg-primary: #40ff5e;
+  --mg-primary-72: rgba(64, 255, 94, 0.72);
+  --mg-primary-48: rgba(64, 255, 94, 0.48);
+  --mg-primary-24: rgba(64, 255, 94, 0.24);
+  --mg-primary-12: rgba(64, 255, 94, 0.12);
+  --mg-primary-06: rgba(64, 255, 94, 0.06);
+  --mg-bg: #000000;
+}
+
+.mg-divider {
+  width: 100%;
+  height: 1px;
+  background-color: var(--mg-primary-24);
+}
