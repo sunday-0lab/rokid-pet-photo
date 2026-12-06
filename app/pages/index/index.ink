@@ -1,7 +1,7 @@
 <script type="application/json" def>
 {
   "navigationBarTitleText": "宠物拍照",
-  "description": "云端建档+眼镜纯调用的宠物拍照与成长明信片光学 HUD：报宠名即刻调取云端档案，拍照后随口说一句话由云端自动提炼关键词包装成明信片，头显先预览再选保留/补充/重拍；录像采用方案A语音开始+右侧镜腿按键停止。",
+  "description": "云端建档+眼镜纯调用的宠物拍照与成长明信片光学 HUD：报宠名（如小杜/小度、年糕、豆包、可乐）或镜腿按键即刻调取云端档案，拍照后随口说一句话由云端自动提炼关键词包装成明信片，头显先预览再选保留/补充/重拍；录像采用方案A语音开始+右侧镜腿按键停止。",
   "schema": {
     "data": {
       "type": "object",
@@ -25,6 +25,7 @@ import { acquireLocationStamp, formatDateTime } from '../../lib/geo-service.js';
 import { capturePetPhoto, createPetVideoRecorder } from '../../lib/media-capture.js';
 import {
   createVadVoiceEngine,
+  interruptTtsGuard,
   parseCaptureReadyCommand,
   parseCloudLookupUtterance,
   parsePausedVideoCommand,
@@ -45,6 +46,8 @@ import {
   uploadPetVideoAndGenerateClip,
 } from '../../lib/sync-client.js';
 
+const VISIBLE_PET_ROWS = 4;
+
 function pad2(num) {
   return String(num).padStart(2, '0');
 }
@@ -61,13 +64,15 @@ export default {
     // Active View: LOOKUP | CAPTURE
     activeView: 'LOOKUP',
 
-    // Lookup list (Cloud-managed archive, Glasses purely invokes by name)
+    // Lookup list (Cloud-managed archive, Glasses purely invokes by name or temple keys)
     lookupFocusIndex: 0,
     petRows: [],
     petTotalCount: 0,
+    lookupRangeLabel: '1-4 / 4',
+    btnPairCls: 'hud-btn',
+    btnRefreshCls: 'hud-btn',
     cloudHostLabel: '127.0.0.1:8788',
-    cloudSyncTag: 'CLOUD SYNC',
-    pairHintText: '说“扫码配对”扫描电脑二维码连云端',
+    cloudSyncTag: 'CACHE MODE',
 
     // Active linked cloud pet profile
     petId: 'xiaodu',
@@ -87,25 +92,33 @@ export default {
     addressText: '杭州市西湖区植物园木栈道草坪',
     recordCount: 0,
     statusBadge: 'CLOUD // READY',
-    voiceStateLabel: '请报宠物姓名（云端档案自动调取）',
+    voiceStateLabel: '说宠名（如“小杜/年糕/豆包”）或上下键+确认键进入',
     voiceActive: false,
-    asrEngineTag: 'VAD',
+    asrEngineTag: 'READY',
     errorBanner: '',
 
     // Capture Stage State Machine:
     // READY | CAPTURING | ONE_LINE_VOICE | RENDERING_POSTCARD | POSTCARD_PREVIEW | COMMITTING | VIDEO_REC | VIDEO_PAUSED | VIDEO_UPLOADING
     captureStage: 'READY',
-    readyFocus: 0, // 0 = 01 拍照, 1 = 02 开始录像, 2 = 换宠物
+    readyFocus: 0, // 0 = 01 进行拍照, 1 = 02 开始录像, 2 = 换宠物
     btnPhotoCls: 'hud-btn hud-btn-active',
     btnVideoCls: 'hud-btn',
     btnSwitchCls: 'hud-btn',
+
+    oneLineFocus: 0, // 0 = 生成明信片, 1 = 重新拾音
+    btnGenCardCls: 'hud-btn hud-btn-active',
+    btnRelistenCls: 'hud-btn',
 
     previewFocus: 0, // 0 = 保留明信片, 1 = 补充一句话, 2 = 重拍
     btnKeepCls: 'hud-btn hud-btn-active',
     btnSuppCls: 'hud-btn',
     btnRetakeCls: 'hud-btn',
 
-    dialogPrompt: '请报宠物姓名（例如“小杜”）',
+    videoFocus: 0, // 0 = 暂停/继续, 1 = 停止录像
+    btnVidPrimaryCls: 'hud-btn hud-btn-active',
+    btnVidStopCls: 'hud-btn',
+
+    dialogPrompt: '请报宠物姓名，或按确认键打开高亮宠物',
     liveTranscript: '',
     extractedSummary: '',
     syncResultText: '',
@@ -117,7 +130,8 @@ export default {
 
   onLoad(query) {
     this.unloaded = false;
-    this.loadedAt = Date.now();
+    this.shownAt = Date.now();
+    this.lastActionAt = 0;
     this.speakSeq = 0;
     this.canvasPhase = 0;
     this.hudTimer = null;
@@ -129,6 +143,7 @@ export default {
     this.previewBitmap = null;
     this.currentDraft = null;
     this.lastSpokenLine = '';
+    this.supplementing = false;
     this.isRetakeReuse = false;
     this.activePetObj = null;
 
@@ -150,13 +165,15 @@ export default {
     this.refreshCloudRoster(false);
     this.refreshLocationSilent();
 
-    if (query && query.petName) {
-      const matched = findPetInRoster(this.pets, String(query.petName));
+    const queryPet = query && (query.petName || query.name || query.pet);
+    if (queryPet) {
+      const matched = findPetInRoster(this.pets, String(queryPet));
       if (matched) this.lockPetAndEnterCapture(matched, 'ready', false);
     }
   },
 
   onShow() {
+    this.shownAt = Date.now();
     this.startClockTimer();
     if (this.data.activeView === 'CAPTURE') {
       this.startCanvasLoop();
@@ -167,8 +184,8 @@ export default {
     if (this.data.activeView === 'LOOKUP') {
       this.speakThenListen(
         '欢迎使用宠物拍照，请报宠物姓名。',
-        '请报宠物姓名（档案在电脑/云端维护）',
-        '全语音聆听中 · 说出宠名（如“小杜”）或说“扫码配对”',
+        '请报宠物姓名，或按确认键打开高亮宠物',
+        '说宠名（小杜/年糕/豆包/可乐）或按 ↑↓+确认键',
       );
     } else {
       this.drawHudFrame();
@@ -179,16 +196,25 @@ export default {
   onHide() {
     this.stopTimers();
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
   },
 
   onUnload() {
     this.unloaded = true;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.stopTimers();
     this.voiceEngine?.stop();
     this.videoRecorder?.abort();
     this.releasePreviewBitmap();
+  },
+
+  canTriggerAction() {
+    const now = Date.now();
+    if (now - (this.lastActionAt || 0) < 240) return false;
+    this.lastActionAt = now;
+    return true;
   },
 
   releasePreviewBitmap() {
@@ -203,31 +229,61 @@ export default {
   },
 
   updateHotwords() {
-    const names = (this.pets || []).map((p) => p.name).filter(Boolean);
+    const names = [];
+    for (const pet of this.pets || []) {
+      if (pet.name) names.push(pet.name);
+      if (Array.isArray(pet.aliases)) {
+        for (const a of pet.aliases) {
+          if (a) names.push(a);
+        }
+      }
+    }
     this.voiceEngine?.setHotwords(names);
   },
 
+  /**
+   * Build self-managed focus list for LOOKUP view:
+   * indices 0..pets.length-1 = pet rows (with sliding 4-row window when > 4 pets)
+   * index pets.length = 扫码绑定云端
+   * index pets.length + 1 = 刷新云端档案
+   */
   buildLookupRowsPatch(focusIndex) {
-    const list = (this.pets || []).slice(0, 4);
-    const total = Math.max(1, list.length);
-    const safeFocus = ((focusIndex % total) + total) % total;
-    const petRows = list.map((pet, idx) => ({
-      id: pet.id,
-      name: pet.name,
-      breed: pet.breed || '萌宠',
-      age: pet.age || '',
-      days: pet.companionDays || 365,
-      idx: idx + 1,
-      rowCls: safeFocus === idx ? 'entry-row entry-row-active' : 'entry-row',
-    }));
+    const allPets = Array.isArray(this.pets) && this.pets.length ? this.pets : [];
+    const totalSelectable = allPets.length + 2;
+    const safeFocus = ((focusIndex % totalSelectable) + totalSelectable) % totalSelectable;
+
+    const petFocus = safeFocus < allPets.length ? safeFocus : Math.max(0, allPets.length - 1);
+    const maxStart = Math.max(0, allPets.length - VISIBLE_PET_ROWS);
+    const windowStart = Math.min(maxStart, Math.max(0, petFocus - VISIBLE_PET_ROWS + 1));
+    const slice = allPets.slice(windowStart, windowStart + VISIBLE_PET_ROWS);
+
+    const petRows = slice.map((pet, offset) => {
+      const realIdx = windowStart + offset;
+      const isActive = safeFocus === realIdx;
+      return {
+        id: pet.id,
+        name: pet.name,
+        breed: pet.breed || '萌宠',
+        age: pet.age || '',
+        days: pet.companionDays || 365,
+        idxText: pad2(realIdx + 1),
+        rowCls: isActive ? 'entry-row entry-row-active' : 'entry-row',
+      };
+    });
+
+    const endNum = windowStart + slice.length;
     return {
       lookupFocusIndex: safeFocus,
       petRows,
-      petTotalCount: (this.pets || []).length,
+      petTotalCount: allPets.length,
+      lookupRangeLabel: allPets.length > 0 ? `${windowStart + 1}-${endNum}/${allPets.length}` : '0/0',
+      btnPairCls: safeFocus === allPets.length ? 'hud-btn hud-btn-active' : 'hud-btn',
+      btnRefreshCls: safeFocus === allPets.length + 1 ? 'hud-btn hud-btn-active' : 'hud-btn',
     };
   },
 
   async refreshCloudRoster(announce = false) {
+    const isManual = announce === true || (announce && typeof announce === 'object');
     const remote = await fetchCloudPets();
     if (this.unloaded) return;
     if (remote && remote.length > 0) {
@@ -237,18 +293,24 @@ export default {
       this.setData({
         cloudSyncTag: `CLOUD OK (${remote.length})`,
         cloudHostLabel: formatShortHost(),
+        errorBanner: '',
         ...this.buildLookupRowsPatch(this.data.lookupFocusIndex),
       });
-      if (announce) {
+      if (isManual) {
         this.speakThenListen(`已同步云端 ${remote.length} 份宠物档案，请报宠物姓名。`);
       }
     } else {
-      this.setData({ cloudSyncTag: 'CACHE MODE' });
+      this.setData({
+        cloudSyncTag: 'LOCAL CACHE',
+        ...(isManual ? { dialogPrompt: '未连上电脑服务，已使用本地缓存档案（可先扫码绑定）' } : {}),
+      });
     }
   },
 
   async triggerQrCloudPairing() {
+    if (!this.canTriggerAction()) return;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     this.setData({
       statusBadge: 'PAIR // SCAN QR',
@@ -269,9 +331,9 @@ export default {
       if (this.unloaded) return;
       this.setData({
         statusBadge: 'PAIR // RETRY',
-        errorBanner: `未识别配对二维码 (${error?.message || '请对准屏幕'})`,
+        errorBanner: `未识别配对二维码 (${error?.message || '请对准电脑二维码'})`,
       });
-      this.speakThenListen('未扫到电脑二维码，请对准屏幕再试，或直接报宠物姓名。');
+      this.speakThenListen('未扫到电脑二维码，请对准屏幕再试，或直接选宠物拍照。');
     }
   },
 
@@ -329,7 +391,7 @@ export default {
   },
 
   async refreshLocationSilent() {
-    const geo = await acquireLocationStamp({ timeout: 6000 });
+    const geo = await acquireLocationStamp({ timeout: 5000 });
     if (this.unloaded) return;
     this.capturedGeo = geo;
     this.setData({
@@ -338,7 +400,14 @@ export default {
     });
   },
 
-  // --- Echo-Safe Speak -> Then Open Mic ---
+  shouldKeepListening() {
+    if (this.unloaded) return false;
+    if (this.data.activeView === 'LOOKUP') return true;
+    const st = this.data.captureStage;
+    return st === 'READY' || st === 'ONE_LINE_VOICE' || st === 'POSTCARD_PREVIEW' || st === 'VIDEO_PAUSED';
+  },
+
+  // --- Echo-Safe Speak -> Then Open Continuous Mic ---
   async speakThenListen(ttsText, promptText, voiceLabel) {
     const seq = ++this.speakSeq;
     this.voiceEngine?.stop();
@@ -350,17 +419,22 @@ export default {
 
     await speakAndWait(ttsText);
     if (this.unloaded || seq !== this.speakSeq) return;
-    this.startListening();
+    if (this.shouldKeepListening()) {
+      this.startListening();
+    }
   },
 
   startListening() {
-    if (this.unloaded || !this.voiceEngine) return;
+    if (this.unloaded || !this.voiceEngine || !this.shouldKeepListening()) return;
+    this.voiceEngine.resetErrors();
     this.voiceEngine.start({
+      autoRestart: true,
       onStart: (engineType) => {
         if (this.unloaded) return;
         this.setData({
           voiceActive: true,
-          asrEngineTag: engineType === 'vad-stream' ? 'VAD-OPUS' : 'ASR',
+          errorBanner: '',
+          asrEngineTag: engineType === 'vad-stream' ? 'VAD ON' : 'ASR ON',
         });
       },
       onInterim: (text) => {
@@ -373,9 +447,18 @@ export default {
       },
       onError: (errKey) => {
         if (this.unloaded) return;
+        if (errKey === 'WEB_PREVIEW_NO_ASR' || errKey === 'VOICE_API_UNAVAILABLE') {
+          this.setData({
+            voiceActive: false,
+            asrEngineTag: 'KEY/TAP',
+            errorBanner: '',
+          });
+          return;
+        }
         this.setData({
           voiceActive: false,
-          errorBanner: errKey === 'VOICE_API_UNAVAILABLE' ? '' : `拾音提示: ${errKey}`,
+          asrEngineTag: 'RETRY',
+          errorBanner: `拾音提示: ${errKey}`,
         });
       },
       onEnd: () => {
@@ -384,29 +467,26 @@ export default {
     });
   },
 
-  // --- Voice Wakeup ("和乐奇" / Touch) ---
+  // --- Voice Wakeup ("乐奇" / Temple Long-Press): Intercept Host Default So OS Never Jumps Away ---
   onVoiceWakeup(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    interruptTtsGuard();
     this.setData({ errorBanner: '' });
     if (this.data.activeView === 'CAPTURE' && this.data.captureStage === 'VIDEO_REC') {
       this.pauseVideoRecording();
       return;
     }
-    this.setData({ voiceStateLabel: '已唤醒 · 请直接说话' });
+    this.setData({
+      voiceStateLabel: '已接管语音 · 请直接说宠名或指令',
+      asrEngineTag: 'LISTEN',
+    });
     this.startListening();
   },
 
-  // --- Temple Physical Keys (Plan A Video Stop/Pause + Full Fallback) ---
-  onKeyDown(event) {
-    if (event?.code === 'GlobalHook') {
-      this.handlePrimaryKeyAction();
-    }
-  },
-
+  // --- Temple Physical Keys (Self-Managed Cursor, NO GlobalHook Double-Fire, 1s onShow Enter Guard) ---
   onKeyUp(event) {
     const code = event?.code;
     if (!code) return;
-    if (code === 'Enter' && Date.now() - (this.loadedAt || 0) < 400) return;
 
     if (code === 'ArrowUp' || code === 'ArrowDown') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
@@ -416,26 +496,27 @@ export default {
 
     if (code === 'Enter') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
+      // Filter the Enter keyup tail of the key that launched this Page (device-verified 1000ms guard)
+      if (Date.now() - (this.shownAt || 0) < 1000) return;
       this.handlePrimaryKeyAction();
       return;
     }
 
     if (code === 'Backspace') {
-      // Plan A: right-temple Back key stops video cleanly and generates 12s reel
-      if (this.data.activeView === 'CAPTURE' && (this.data.captureStage === 'VIDEO_REC' || this.data.captureStage === 'VIDEO_PAUSED')) {
-        if (typeof event.preventDefault === 'function') event.preventDefault();
-        this.finishVideoRecording();
-        return;
-      }
-      if (this.data.activeView === 'CAPTURE' && this.data.captureStage === 'POSTCARD_PREVIEW') {
-        if (typeof event.preventDefault === 'function') event.preventDefault();
-        this.retakeFromPostcardPreview();
-        return;
-      }
       if (this.data.activeView === 'CAPTURE') {
         if (typeof event.preventDefault === 'function') event.preventDefault();
-        this.returnToLookup();
+        const st = this.data.captureStage;
+        if (st === 'VIDEO_REC' || st === 'VIDEO_PAUSED') {
+          this.finishVideoRecording();
+        } else if (st === 'VIDEO_STARTING' || st === 'ONE_LINE_VOICE') {
+          this.cancelOneLineToReady();
+        } else if (st === 'POSTCARD_PREVIEW') {
+          this.cancelPreviewToReady();
+        } else if (st === 'READY') {
+          this.returnToLookup();
+        }
       }
+      // In LOOKUP, do NOT preventDefault so Backspace cleanly exits the agent to glasses home.
     }
   },
 
@@ -454,6 +535,13 @@ export default {
         btnVideoCls: next === 1 ? 'hud-btn hud-btn-active' : 'hud-btn',
         btnSwitchCls: next === 2 ? 'hud-btn hud-btn-active' : 'hud-btn',
       });
+    } else if (st === 'ONE_LINE_VOICE') {
+      const next = (this.data.oneLineFocus + delta + 2) % 2;
+      this.setData({
+        oneLineFocus: next,
+        btnGenCardCls: next === 0 ? 'hud-btn hud-btn-active' : 'hud-btn',
+        btnRelistenCls: next === 1 ? 'hud-btn hud-btn-active' : 'hud-btn',
+      });
     } else if (st === 'POSTCARD_PREVIEW') {
       const next = (this.data.previewFocus + delta + 3) % 3;
       this.setData({
@@ -462,13 +550,31 @@ export default {
         btnSuppCls: next === 1 ? 'hud-btn hud-btn-active' : 'hud-btn',
         btnRetakeCls: next === 2 ? 'hud-btn hud-btn-active' : 'hud-btn',
       });
+    } else if (st === 'VIDEO_REC' || st === 'VIDEO_PAUSED') {
+      const next = (this.data.videoFocus + delta + 2) % 2;
+      this.setData({
+        videoFocus: next,
+        btnVidPrimaryCls: next === 0 ? 'hud-btn hud-btn-active' : 'hud-btn',
+        btnVidStopCls: next === 1 ? 'hud-btn hud-btn-active' : 'hud-btn',
+      });
     }
   },
 
   handlePrimaryKeyAction() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+
     if (this.data.activeView === 'LOOKUP') {
-      const selected = this.pets[this.data.lookupFocusIndex];
-      if (selected) this.lockPetAndEnterCapture(selected, 'ready', true);
+      const idx = this.data.lookupFocusIndex;
+      if (idx < this.pets.length) {
+        const selected = this.pets[idx];
+        if (selected) this.lockPetAndEnterCapture(selected, 'ready', true);
+      } else if (idx === this.pets.length) {
+        this.lastActionAt = 0;
+        this.triggerQrCloudPairing();
+      } else {
+        this.refreshCloudRoster(true);
+      }
       return;
     }
 
@@ -478,27 +584,96 @@ export default {
       else if (this.data.readyFocus === 1) this.startVideoRecording();
       else this.returnToLookup();
     } else if (st === 'ONE_LINE_VOICE') {
-      this.processOneLineSpeech(this.data.liveTranscript || '跳过');
+      if (this.data.oneLineFocus === 0) {
+        this.processOneLineSpeech(this.data.liveTranscript || '跳过');
+      } else {
+        this.startListening();
+      }
     } else if (st === 'POSTCARD_PREVIEW') {
       if (this.data.previewFocus === 0) this.keepAndCommitPostcard();
       else if (this.data.previewFocus === 1) this.supplementPostcardSpeech();
       else this.retakeFromPostcardPreview();
     } else if (st === 'VIDEO_REC') {
-      // Plan A: single press Enter pauses recording
-      this.pauseVideoRecording();
+      if (this.data.videoFocus === 1) this.finishVideoRecording();
+      else this.pauseVideoRecording();
     } else if (st === 'VIDEO_PAUSED') {
-      this.resumeVideoRecording();
+      if (this.data.videoFocus === 1) this.finishVideoRecording();
+      else this.resumeVideoRecording();
     }
   },
 
   onTapSelectPet(event) {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
     const id = event?.currentTarget?.dataset?.id || event?.target?.dataset?.id;
     const found = (this.pets || []).find((p) => p.id === id);
     if (found) this.lockPetAndEnterCapture(found, 'ready', true);
   },
 
+  onTapPhoto() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.triggerPhotoCapture(false);
+  },
+
+  onTapVideo() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.startVideoRecording();
+  },
+
+  onTapSwitchPet() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.returnToLookup();
+  },
+
+  onTapGenerateCard() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.processOneLineSpeech(this.data.liveTranscript || '跳过');
+  },
+
+  onTapKeepCard() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.keepAndCommitPostcard();
+  },
+
+  onTapSupplementCard() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.supplementPostcardSpeech();
+  },
+
+  onTapRetakeCard() {
+    if (!this.canTriggerAction()) return;
+    interruptTtsGuard();
+    this.retakeFromPostcardPreview();
+  },
+
+  onTapPauseVideo() {
+    if (!this.canTriggerAction()) return;
+    this.pauseVideoRecording();
+  },
+
+  onTapResumeVideo() {
+    if (!this.canTriggerAction()) return;
+    this.resumeVideoRecording();
+  },
+
+  onTapFinishVideo() {
+    if (!this.canTriggerAction()) return;
+    this.finishVideoRecording();
+  },
+
   // --- Cloud Profile Lock & Capture Entry ---
   async resolveAndLockByName(candidateName, autoAction = 'ready') {
+    const localAgain = findPetInRoster(this.pets, candidateName);
+    if (localAgain) {
+      this.lockPetAndEnterCapture(localAgain, autoAction, true);
+      return;
+    }
     const remoteRes = await lookupCloudPetByName(candidateName);
     if (this.unloaded) return;
     if (remoteRes.found && remoteRes.pet) {
@@ -511,15 +686,16 @@ export default {
       return;
     }
     this.speakThenListen(
-      `云端档案里还没有叫${candidateName}的宠物，请先在电脑端建档，或重报已有宠物名字。`,
-      `云端暂无“${candidateName}”，请先在电脑端建档`,
-      '请重报已有宠物名字（如“小杜 / 年糕 / 豆包 / 可乐”）',
+      `档案里还没有叫${candidateName}的宠物，请先在电脑端建档，或重报已有宠物名字。`,
+      `暂无“${candidateName}”，请先在电脑端建档或重报名字`,
+      '已有档案：小杜 / 年糕 / 豆包 / 可乐（也可按键选择）',
     );
   },
 
   lockPetAndEnterCapture(pet, autoAction = 'ready', speakFeedback = true) {
     this.activePetObj = pet;
     this.lastSpokenLine = '';
+    this.supplementing = false;
     this.isRetakeReuse = false;
     this.currentDraft = null;
     this.releasePreviewBitmap();
@@ -561,17 +737,46 @@ export default {
         }
         if (speakFeedback) {
           this.speakThenListen(
-            `已调取${pet.name}的资料，${pet.breed}，${pet.age}。请说拍照或开始录像。`,
+            `已调取${pet.name}的资料，${pet.breed}。请说拍照或开始录像。`,
             `已调取 ${pet.name} · 说“拍照”或“开始录像”`,
-            '语音直控：进行拍照 / 开始录像 / 换宠物',
+            '确认键执行高亮项 · 返回键换宠物 · 支持全语音',
           );
         }
       },
     );
   },
 
+  cancelOneLineToReady() {
+    this.speakSeq += 1;
+    interruptTtsGuard();
+    this.supplementing = false;
+    this.setData({
+      captureStage: 'READY',
+      statusBadge: 'LINKED // READY',
+      readyFocus: 0,
+      btnPhotoCls: 'hud-btn hud-btn-active',
+      btnVideoCls: 'hud-btn',
+      btnSwitchCls: 'hud-btn',
+      liveTranscript: '',
+      dialogPrompt: `已返回 ${this.data.petName} 拍摄界面 · 说“拍照”或“开始录像”`,
+      voiceStateLabel: '确认键执行高亮项 · 返回键换宠物',
+    });
+    this.drawHudFrame();
+    this.startListening();
+  },
+
+  cancelPreviewToReady() {
+    if (this.currentDraft?.draftId) {
+      discardCloudPostcardDraft(this.currentDraft.draftId);
+    }
+    this.currentDraft = null;
+    this.releasePreviewBitmap();
+    this.cancelOneLineToReady();
+  },
+
   returnToLookup() {
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     if (this.data.captureStage === 'VIDEO_REC' || this.data.captureStage === 'VIDEO_PAUSED') {
       this.videoRecorder?.abort();
@@ -592,13 +797,18 @@ export default {
       errorBanner: '',
       ...this.buildLookupRowsPatch(this.data.lookupFocusIndex),
     });
-    this.speakThenListen('请报宠物姓名。', '请报宠物姓名（档案在电脑/云端维护）', '请说出宠物名字');
+    this.speakThenListen(
+      '请报宠物姓名。',
+      '请报宠物姓名，或按确认键打开高亮宠物',
+      '说宠名（小杜/年糕/豆包/可乐）或按 ↑↓+确认键',
+    );
   },
 
   // --- Photo -> One-Line Speech -> Cloud Postcard -> Glasses Monochrome Preview ---
   async triggerPhotoCapture(announceLinked = false) {
     if (this.data.captureStage === 'CAPTURING' || this.data.captureStage === 'RENDERING_POSTCARD') return;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     this.releasePreviewBitmap();
 
@@ -623,7 +833,7 @@ export default {
         blob: null,
         capturedAt: new Date().toISOString(),
       })),
-      acquireLocationStamp({ timeout: 6000 }),
+      acquireLocationStamp({ timeout: 5000 }),
     ]);
 
     if (this.unloaded) return;
@@ -658,14 +868,17 @@ export default {
     this.setData({
       captureStage: 'ONE_LINE_VOICE',
       statusBadge: 'VOICE // 1 LINE',
+      oneLineFocus: 0,
+      btnGenCardCls: 'hud-btn hud-btn-active',
+      btnRelistenCls: 'hud-btn',
       liveTranscript: '',
     });
 
     const prefix = announceLinked ? `已调取${this.data.petName}并拍好照片。` : '拍好了！';
     this.speakThenListen(
-      `${prefix}请简单说一句此刻${this.data.petName}的状态，或者说跳过。`,
+      `${prefix}请简单说一句此刻${this.data.petName}的状态，或按确认键直接生成明信片。`,
       `请简单说一句 ${this.data.petName} 此刻状态（自动提取关键词）`,
-      '随口说一句即可，无需固定格式；或说“跳过”',
+      '随口说一句即可；或按确认键跳过直接生成明信片',
     );
   },
 
@@ -681,6 +894,7 @@ export default {
 
   async buildAndPreviewPostcard(rawSpeech) {
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
 
     const pet = this.activePetObj || {
@@ -694,7 +908,7 @@ export default {
       defaultMood: this.data.petMood,
     };
     const extracted = extractPostcardKeywords(rawSpeech, pet);
-    const geo = this.capturedGeo || (await acquireLocationStamp({ timeout: 4000 }));
+    const geo = this.capturedGeo || (await acquireLocationStamp({ timeout: 3500 }));
     const photo = this.capturedPhoto || {};
 
     this.setData({
@@ -753,9 +967,9 @@ export default {
     });
 
     this.speakThenListen(
-      `已提取关键词并生成${pet.name}的明信片，请在眼前预览。满意请说保留，想补充请说补充，不满意请说重拍。`,
+      `已生成${pet.name}的明信片，请在眼前预览。满意说保留，想改说补充，不满意说重拍。`,
       '明信片预览：说“保留”归档 · “补充”改词 · “重拍”',
-      '确认键保留 · 返回键重拍 · 也可纯语音控制',
+      '确认键执行高亮项 · 返回键取消 · 也可纯语音',
     );
   },
 
@@ -764,6 +978,9 @@ export default {
     this.setData({
       captureStage: 'ONE_LINE_VOICE',
       statusBadge: 'VOICE // ADD',
+      oneLineFocus: 0,
+      btnGenCardCls: 'hud-btn hud-btn-active',
+      btnRelistenCls: 'hud-btn',
       liveTranscript: '',
     });
     this.speakThenListen(
@@ -776,6 +993,7 @@ export default {
   async keepAndCommitPostcard() {
     if (!this.currentDraft || this.data.captureStage === 'COMMITTING') return;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     this.setData({
       captureStage: 'COMMITTING',
@@ -798,14 +1016,19 @@ export default {
     this.setData({
       captureStage: 'READY',
       statusBadge: result.synced ? 'KEPT // SYNCED' : 'KEPT // LOCAL',
+      readyFocus: 0,
+      btnPhotoCls: 'hud-btn hud-btn-active',
+      btnVideoCls: 'hud-btn',
+      btnSwitchCls: 'hud-btn',
       recordCount: result.localCount,
       syncResultText: okMsg,
     });
+    this.drawHudFrame();
 
     this.speakThenListen(
-      `已为${this.data.petName}保留这张成长明信片。继续说拍照、开始录像，或说换宠物。`,
-      `已保留 · 说“拍照 / 开始录像 / 换宠物”`,
-      '语音直控待命',
+      `已保留${this.data.petName}的成长明信片。继续说拍照、开始录像，或说换宠物。`,
+      '已保留 · 说“拍照 / 开始录像 / 换宠物”',
+      '确认键拍照 · ↑↓切按钮 · 返回键换宠物',
     );
   },
 
@@ -820,23 +1043,28 @@ export default {
 
   // --- Video Plan A: Voice "开始录像" -> Pure Audio+Video Recording + Prominent Right-Temple-Key Guide ---
   async startVideoRecording() {
-    if (this.data.captureStage === 'VIDEO_REC') return;
-    this.speakSeq += 1;
+    if (this.data.captureStage === 'VIDEO_REC' || this.data.captureStage === 'VIDEO_STARTING') return;
+    const seq = ++this.speakSeq;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
 
     this.setData({
+      captureStage: 'VIDEO_STARTING',
       errorBanner: '',
       statusBadge: 'REC // START',
       voiceActive: false,
       dialogPrompt: '正在启动原声录像（方案A）...',
     });
 
-    await speakAndWait('开始录像，请通过右侧镜腿按键暂停或停止录像。');
-    if (this.unloaded) return;
+    await speakAndWait('开始录像，请按右侧按键暂停或停止。');
+    if (this.unloaded || seq !== this.speakSeq || this.data.activeView !== 'CAPTURE') return;
 
     try {
       await this.videoRecorder.start();
-      if (this.unloaded) return;
+      if (this.unloaded || seq !== this.speakSeq || this.data.activeView !== 'CAPTURE') {
+        this.videoRecorder.abort();
+        return;
+      }
       this.videoSeconds = 0;
       this.startVideoClock();
 
@@ -846,6 +1074,9 @@ export default {
           statusBadge: 'REC // KEY STOP',
           videoTimecode: '00:00:00',
           videoSegments: 1,
+          videoFocus: 0,
+          btnVidPrimaryCls: 'hud-btn hud-btn-active',
+          btnVidStopCls: 'hud-btn',
           dialogPrompt: '录像中（保留原声）· 请按右侧按键暂停或停止',
           voiceStateLabel: '方案A：右侧确认键暂停 · 返回键直接停止生成短片',
         },
@@ -854,9 +1085,14 @@ export default {
 
       pushHudTelemetry({ view: 'CAPTURE', stage: 'VIDEO_REC', petName: this.data.petName, mode: 'plan-a' });
     } catch (error) {
+      if (this.unloaded || this.data.activeView !== 'CAPTURE') return;
       this.setData({
         captureStage: 'READY',
         statusBadge: 'ERROR // CAM',
+        readyFocus: 0,
+        btnPhotoCls: 'hud-btn hud-btn-active',
+        btnVideoCls: 'hud-btn',
+        btnSwitchCls: 'hud-btn',
         errorBanner: `录像启动受限: ${error?.message || '请检查相机/麦克风权限'}`,
       });
       this.startListening();
@@ -874,12 +1110,15 @@ export default {
       {
         captureStage: 'VIDEO_PAUSED',
         statusBadge: 'REC // PAUSED',
+        videoFocus: 0,
+        btnVidPrimaryCls: 'hud-btn hud-btn-active',
+        btnVidStopCls: 'hud-btn',
       },
       () => this.drawHudFrame(),
     );
     pushHudTelemetry({ view: 'CAPTURE', stage: 'VIDEO_PAUSED', durationSec: this.videoSeconds });
     this.speakThenListen(
-      '录像已暂停。按确认键或说继续恢复录像，按返回键或说完成停止并生成短片。',
+      '录像已暂停。按确认键或说继续恢复，按返回键或说完成停止。',
       '录像已暂停 · 确认键/说“继续” · 返回键/说“完成”',
       '暂停态支持按键与语音双控',
     );
@@ -888,6 +1127,7 @@ export default {
   resumeVideoRecording() {
     if (this.data.captureStage !== 'VIDEO_PAUSED') return;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     this.videoRecorder.resume();
     this.startVideoClock();
@@ -896,6 +1136,9 @@ export default {
         captureStage: 'VIDEO_REC',
         statusBadge: 'REC // KEY STOP',
         videoSegments: this.data.videoSegments + 1,
+        videoFocus: 0,
+        btnVidPrimaryCls: 'hud-btn hud-btn-active',
+        btnVidStopCls: 'hud-btn',
         dialogPrompt: '继续录像（保留原声）· 请按右侧按键暂停或停止',
         voiceStateLabel: '方案A：右侧确认键暂停 · 返回键直接停止',
       },
@@ -906,6 +1149,7 @@ export default {
   async finishVideoRecording() {
     if (this.data.captureStage !== 'VIDEO_REC' && this.data.captureStage !== 'VIDEO_PAUSED') return;
     this.speakSeq += 1;
+    interruptTtsGuard();
     this.voiceEngine?.stop();
     if (this.videoTimer) {
       clearInterval(this.videoTimer);
@@ -921,7 +1165,7 @@ export default {
 
     const [mediaResult, geo] = await Promise.all([
       this.videoRecorder.finish(),
-      acquireLocationStamp({ timeout: 5000 }),
+      acquireLocationStamp({ timeout: 4000 }),
     ]);
 
     const uploadResult = await uploadPetVideoAndGenerateClip({
@@ -946,13 +1190,18 @@ export default {
     this.setData({
       captureStage: 'READY',
       statusBadge: uploadResult.synced ? 'CLIP // READY' : 'CLIP // LOCAL',
+      readyFocus: 0,
+      btnPhotoCls: 'hud-btn hud-btn-active',
+      btnVideoCls: 'hud-btn',
+      btnSwitchCls: 'hud-btn',
       syncResultText: `[CLIP] ${clipTitle}`,
     });
+    this.drawHudFrame();
 
     this.speakThenListen(
-      `录像已完成，云端已自动剪辑生成${this.data.petName}的十二秒宠物成长主题片。继续说拍照、开始录像，或说换宠物。`,
+      `录像已完成，已生成${this.data.petName}的十二秒成长短片。继续说拍照、开始录像，或说换宠物。`,
       '12s 主题片已同步至电脑 · 说“拍照 / 开始录像 / 换宠物”',
-      '语音直控待命',
+      '确认键拍照 · ↑↓切按钮 · 返回键换宠物',
     );
   },
 
@@ -978,6 +1227,7 @@ export default {
         return;
       }
       if (intent.type === 'pair_qr') {
+        this.lastActionAt = 0;
         this.triggerQrCloudPairing();
         return;
       }
@@ -993,15 +1243,17 @@ export default {
         this.resolveAndLockByName(intent.name, intent.autoAction);
         return;
       }
-      this.speakThenListen('没听清名字，请再报一次宠物姓名。');
+      this.speakThenListen('没听清名字，请再报一次宠物姓名，如小杜、年糕、豆包或可乐。');
       return;
     }
 
     const st = this.data.captureStage;
     if (st === 'READY') {
       const cmd = parseCaptureReadyCommand(clean, this.pets, this.data.petId);
-      if (cmd.type === 'pair_qr') this.triggerQrCloudPairing();
-      else if (cmd.type === 'photo') {
+      if (cmd.type === 'pair_qr') {
+        this.lastActionAt = 0;
+        this.triggerQrCloudPairing();
+      } else if (cmd.type === 'photo') {
         if (cmd.switchedPet) this.lockPetAndEnterCapture(cmd.switchedPet, 'photo', false);
         else this.triggerPhotoCapture(false);
       } else if (cmd.type === 'video') {
@@ -1062,7 +1314,7 @@ export default {
       <view class="voice-prompt-box">
         <view class="prompt-head">
           <text class="prompt-title">{{dialogPrompt}}</text>
-          <text class="mono-tag">{{asrEngineTag}}</text>
+          <text class="mono-tag">{{asrEngineTag}} · {{lookupRangeLabel}}</text>
         </view>
         <text class="transcript-line" ink:if="{{liveTranscript}}">ASR: {{liveTranscript}}</text>
         <text class="error-line" ink:if="{{errorBanner}}">[!] {{errorBanner}}</text>
@@ -1077,7 +1329,7 @@ export default {
           bindtap="onTapSelectPet"
         >
           <view class="row-left">
-            <text class="row-index">0{{item.idx}}</text>
+            <text class="row-index">{{item.idxText}}</text>
             <text class="row-name">{{item.name}}</text>
             <text class="row-breed">{{item.breed}}</text>
           </view>
@@ -1086,13 +1338,17 @@ export default {
       </view>
 
       <view class="lookup-tools">
-        <button class="hud-btn" bindtap="triggerQrCloudPairing">扫码绑定云端</button>
-        <button class="hud-btn" bindtap="refreshCloudRoster">刷新云端档案</button>
+        <view class="{{btnPairCls}}" bindtap="triggerQrCloudPairing">
+          <text class="hud-btn-label">扫码绑定云端</text>
+        </view>
+        <view class="{{btnRefreshCls}}" bindtap="refreshCloudRoster">
+          <text class="hud-btn-label">刷新云端档案</text>
+        </view>
       </view>
 
       <view class="footer-bar">
         <text class="footer-hint">{{voiceStateLabel}}</text>
-        <text class="footer-keys">建档请在电脑端完成</text>
+        <text class="footer-keys">建档请在电脑端</text>
       </view>
     </view>
 
@@ -1114,26 +1370,48 @@ export default {
         <text class="error-line" ink:if="{{errorBanner}}">[!] {{errorBanner}}</text>
 
         <view class="action-strip" ink:if="{{captureStage === 'READY'}}">
-          <button class="{{btnPhotoCls}}" bindtap="triggerPhotoCapture">01 进行拍照</button>
-          <button class="{{btnVideoCls}}" bindtap="startVideoRecording">02 开始录像</button>
-          <button class="{{btnSwitchCls}}" bindtap="returnToLookup">换宠物</button>
+          <view class="{{btnPhotoCls}}" bindtap="onTapPhoto">
+            <text class="hud-btn-label">01 进行拍照</text>
+          </view>
+          <view class="{{btnVideoCls}}" bindtap="onTapVideo">
+            <text class="hud-btn-label">02 开始录像</text>
+          </view>
+          <view class="{{btnSwitchCls}}" bindtap="onTapSwitchPet">
+            <text class="hud-btn-label">换宠物</text>
+          </view>
         </view>
 
         <view class="action-strip" ink:if="{{captureStage === 'ONE_LINE_VOICE'}}">
-          <button class="hud-btn hud-btn-active" bindtap="handlePrimaryKeyAction">提取关键词生成明信片</button>
-          <button class="hud-btn" bindtap="startListening">重新拾音</button>
+          <view class="{{btnGenCardCls}}" bindtap="onTapGenerateCard">
+            <text class="hud-btn-label">提取关键词生成明信片</text>
+          </view>
+          <view class="{{btnRelistenCls}}" bindtap="startListening">
+            <text class="hud-btn-label">重新拾音</text>
+          </view>
         </view>
 
         <view class="action-strip" ink:if="{{captureStage === 'POSTCARD_PREVIEW'}}">
-          <button class="{{btnKeepCls}}" bindtap="keepAndCommitPostcard">保留明信片</button>
-          <button class="{{btnSuppCls}}" bindtap="supplementPostcardSpeech">补充一句话</button>
-          <button class="{{btnRetakeCls}}" bindtap="retakeFromPostcardPreview">重拍</button>
+          <view class="{{btnKeepCls}}" bindtap="onTapKeepCard">
+            <text class="hud-btn-label">保留明信片</text>
+          </view>
+          <view class="{{btnSuppCls}}" bindtap="onTapSupplementCard">
+            <text class="hud-btn-label">补充一句话</text>
+          </view>
+          <view class="{{btnRetakeCls}}" bindtap="onTapRetakeCard">
+            <text class="hud-btn-label">重拍</text>
+          </view>
         </view>
 
         <view class="action-strip" ink:if="{{captureStage === 'VIDEO_REC' || captureStage === 'VIDEO_PAUSED'}}">
-          <button class="hud-btn hud-btn-active" ink:if="{{captureStage === 'VIDEO_REC'}}" bindtap="pauseVideoRecording">右侧确认键 · 暂停</button>
-          <button class="hud-btn hud-btn-active" ink:if="{{captureStage === 'VIDEO_PAUSED'}}" bindtap="resumeVideoRecording">确认键 · 继续</button>
-          <button class="hud-btn" bindtap="finishVideoRecording">返回键 · 停止录像</button>
+          <view class="{{btnVidPrimaryCls}}" ink:if="{{captureStage === 'VIDEO_REC'}}" bindtap="onTapPauseVideo">
+            <text class="hud-btn-label">右侧确认键 · 暂停</text>
+          </view>
+          <view class="{{btnVidPrimaryCls}}" ink:if="{{captureStage === 'VIDEO_PAUSED'}}" bindtap="onTapResumeVideo">
+            <text class="hud-btn-label">确认键 · 继续</text>
+          </view>
+          <view class="{{btnVidStopCls}}" bindtap="onTapFinishVideo">
+            <text class="hud-btn-label">返回键 · 停止录像</text>
+          </view>
         </view>
       </view>
 
@@ -1161,6 +1439,7 @@ export default {
 }
 
 .top-bar {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
@@ -1170,6 +1449,7 @@ export default {
 
 .top-left,
 .top-right {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1177,6 +1457,7 @@ export default {
 }
 
 .beacon-dot {
+  flex: 0 0 auto;
   width: 6px;
   height: 6px;
   border-radius: 9999px;
@@ -1184,23 +1465,27 @@ export default {
 }
 
 .app-title {
+  flex: 0 0 auto;
   font-size: 14px;
   font-weight: 500;
   color: #40ff5e;
 }
 
 .sep {
+  flex: 0 0 auto;
   font-size: 11px;
   color: rgba(64, 255, 94, 0.24);
 }
 
 .mono-meta {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.72);
 }
 
 .status-chip {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: #40ff5e;
@@ -1210,31 +1495,35 @@ export default {
 }
 
 .mono-clock {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 11px;
   color: rgba(64, 255, 94, 0.72);
 }
 
 .hairline {
+  flex: 0 0 auto;
   width: 100%;
   height: 1px;
   background-color: rgba(64, 255, 94, 0.24);
   margin: 4px 0;
 }
 
+/* Three-value flex required on Rokid Glasses device (flex:1 shorthand is not parsed on device). */
 .entry-body {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .voice-prompt-box {
+  flex: 0 0 auto;
   border: 1px solid rgba(64, 255, 94, 0.48);
   border-radius: 6px;
   background-color: rgba(64, 255, 94, 0.06);
-  padding: 8px 10px;
+  padding: 7px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1249,36 +1538,53 @@ export default {
 }
 
 .prompt-title {
+  flex: 1 1 0;
   font-size: 13px;
   font-weight: 500;
   color: #40ff5e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .entry-list {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .entry-row {
+  flex: 0 0 auto;
   height: 36px;
   padding: 0 10px;
   box-sizing: border-box;
   border: 1px solid rgba(64, 255, 94, 0.24);
   border-radius: 4px;
+  background-color: transparent;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
 }
 
+.entry-row:hover {
+  border-color: rgba(64, 255, 94, 0.48);
+  background-color: rgba(64, 255, 94, 0.06);
+}
+
 .entry-row-active {
-  background-color: rgba(64, 255, 94, 0.12);
+  background-color: rgba(64, 255, 94, 0.14);
   border: 2px solid #40ff5e;
 }
 
+.entry-row-active:hover {
+  background-color: rgba(64, 255, 94, 0.14);
+  border-color: #40ff5e;
+}
+
 .row-left {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1286,36 +1592,41 @@ export default {
 }
 
 .row-index {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 11px;
   color: rgba(64, 255, 94, 0.48);
 }
 
 .row-name {
+  flex: 0 0 auto;
   font-size: 14px;
   font-weight: 500;
   color: #40ff5e;
 }
 
 .row-breed {
+  flex: 0 0 auto;
   font-size: 11px;
   color: rgba(64, 255, 94, 0.72);
 }
 
 .row-meta {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.48);
 }
 
 .lookup-tools {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   gap: 8px;
 }
 
 .work-body {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1323,6 +1634,7 @@ export default {
 }
 
 .reticle-wrap {
+  flex: 0 0 auto;
   width: 448px;
   height: 156px;
   border: 1px solid rgba(64, 255, 94, 0.24);
@@ -1337,7 +1649,7 @@ export default {
 }
 
 .dialog-panel {
-  flex: 1;
+  flex: 1 1 0;
   border: 1px solid rgba(64, 255, 94, 0.24);
   border-radius: 6px;
   background-color: rgba(64, 255, 94, 0.06);
@@ -1350,6 +1662,7 @@ export default {
 }
 
 .dialog-row {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
@@ -1358,6 +1671,7 @@ export default {
 }
 
 .dialog-prompt {
+  flex: 1 1 0;
   font-size: 12px;
   font-weight: 500;
   color: #40ff5e;
@@ -1367,6 +1681,7 @@ export default {
 }
 
 .mono-tag {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.72);
@@ -1376,6 +1691,7 @@ export default {
 }
 
 .transcript-line {
+  flex: 0 0 auto;
   font-size: 11px;
   color: #40ff5e;
   white-space: nowrap;
@@ -1384,6 +1700,7 @@ export default {
 }
 
 .note-preview {
+  flex: 0 0 auto;
   font-size: 11px;
   color: rgba(64, 255, 94, 0.72);
   white-space: nowrap;
@@ -1392,12 +1709,14 @@ export default {
 }
 
 .sync-ok {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: #40ff5e;
 }
 
 .error-line {
+  flex: 0 0 auto;
   font-size: 10px;
   color: #40ff5e;
   border: 1px dashed rgba(64, 255, 94, 0.72);
@@ -1406,33 +1725,52 @@ export default {
 }
 
 .action-strip {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   gap: 8px;
   margin-top: 2px;
 }
 
+/* Rendered as <view> instead of native <button> so host hover never repaints black or hijacks cursor. */
 .hud-btn {
+  flex: 0 0 auto;
   height: 28px;
   padding: 0 11px;
+  box-sizing: border-box;
   border-radius: 4px;
   border: 1px solid rgba(64, 255, 94, 0.48);
   background-color: transparent;
-  color: rgba(64, 255, 94, 0.72);
-  font-size: 11px;
-  font-weight: 500;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
 }
 
+.hud-btn:hover {
+  border-color: rgba(64, 255, 94, 0.72);
+  background-color: rgba(64, 255, 94, 0.08);
+}
+
 .hud-btn-active {
-  background-color: rgba(64, 255, 94, 0.12);
+  background-color: rgba(64, 255, 94, 0.14);
   border: 2px solid #40ff5e;
+}
+
+.hud-btn-active:hover {
+  background-color: rgba(64, 255, 94, 0.14);
+  border-color: #40ff5e;
+}
+
+.hud-btn-label {
+  font-size: 11px;
+  font-weight: 500;
   color: #40ff5e;
+  white-space: nowrap;
 }
 
 .footer-bar {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
@@ -1441,11 +1779,16 @@ export default {
 }
 
 .footer-hint {
+  flex: 1 1 0;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .footer-keys {
+  flex: 0 0 auto;
   font-family: monospace;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.48);

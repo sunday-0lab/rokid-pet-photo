@@ -1,33 +1,70 @@
 import wx from 'wx';
+import { BarcodeDetector as ModuleBarcodeDetector } from 'barcode';
 
-const STORAGE_KEY_RECORDS = 'pet_photo_postcards_v3';
+const STORAGE_KEY_RECORDS = 'pet_photo_postcards_v4';
 const STORAGE_KEY_BACKEND = 'pet_photo_backend_url';
 const STORAGE_KEY_TOKEN = 'pet_photo_backend_token';
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8788';
 
-export function getBackendConfig() {
-  let url = DEFAULT_BACKEND_URL;
-  let token = '';
+function getBarcodeDetectorCtor() {
+  if (typeof ModuleBarcodeDetector === 'function') return ModuleBarcodeDetector;
+  if (typeof BarcodeDetector === 'function') return BarcodeDetector;
+  return null;
+}
+
+function readStorageText(key) {
   try {
-    const savedUrl = localStorage.getItem(STORAGE_KEY_BACKEND);
-    if (savedUrl && /^https?:\/\//i.test(savedUrl)) url = savedUrl.replace(/\/+$/, '');
-    token = localStorage.getItem(STORAGE_KEY_TOKEN) || '';
+    if (typeof wx?.getStorageSync === 'function') {
+      const val = wx.getStorageSync(key);
+      if (val !== undefined && val !== null && val !== '') return String(val);
+    }
+  } catch (_) {
+    // Fall back to localStorage.
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const val = localStorage.getItem(key);
+      if (val !== null && val !== '') return String(val);
+    }
   } catch (_) {
     // Ignore storage unavailability.
   }
+  return '';
+}
+
+function writeStorageText(key, value) {
+  const text = String(value ?? '');
+  try {
+    if (typeof wx?.setStorageSync === 'function') {
+      wx.setStorageSync(key, text);
+    }
+  } catch (_) {
+    // Ignore wx storage errors.
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, text);
+    }
+  } catch (_) {
+    // Ignore localStorage quota issues.
+  }
+}
+
+export function getBackendConfig() {
+  let url = DEFAULT_BACKEND_URL;
+  let token = '';
+  const savedUrl = readStorageText(STORAGE_KEY_BACKEND);
+  if (savedUrl && /^https?:\/\//i.test(savedUrl)) url = savedUrl.replace(/\/+$/, '');
+  token = readStorageText(STORAGE_KEY_TOKEN);
   return { url, token };
 }
 
 export function saveBackendConfig(url, token = '') {
   const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(cleanUrl)) return false;
-  try {
-    localStorage.setItem(STORAGE_KEY_BACKEND, cleanUrl);
-    localStorage.setItem(STORAGE_KEY_TOKEN, String(token || '').trim());
-    return true;
-  } catch (_) {
-    return false;
-  }
+  writeStorageText(STORAGE_KEY_BACKEND, cleanUrl);
+  writeStorageText(STORAGE_KEY_TOKEN, String(token || '').trim());
+  return true;
 }
 
 function buildHeaders() {
@@ -42,8 +79,9 @@ function buildHeaders() {
  * Accepts JSON {"url":"https://...","token":"..."} or raw HTTP(S) URL.
  */
 export async function scanCloudPairingQr() {
+  const Detector = getBarcodeDetectorCtor();
   const devices = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
-  if (!devices?.getUserMedia || typeof ImageCapture !== 'function' || typeof BarcodeDetector !== 'function') {
+  if (!devices?.getUserMedia || typeof ImageCapture !== 'function' || !Detector) {
     throw new Error('QR_SCANNER_UNAVAILABLE');
   }
   let stream = null;
@@ -53,7 +91,7 @@ export async function scanCloudPairingQr() {
     if (!track) throw new Error('NO_CAMERA_TRACK');
     const capture = new ImageCapture(track);
     const blob = await capture.takePhoto({ mode: 'wide', quality: 'high', enableSystemPreview: false });
-    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    const detector = new Detector();
     const hits = await detector.detect(blob);
     if (!hits || hits.length === 0) {
       throw new Error('NO_QR_DETECTED');
@@ -83,39 +121,35 @@ export async function scanCloudPairingQr() {
 
 export function saveLocalPostcard(postcard) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_RECORDS);
+    const raw = readStorageText(STORAGE_KEY_RECORDS);
     const list = raw ? JSON.parse(raw) : [];
     const next = [postcard, ...(Array.isArray(list) ? list : [])].slice(0, 40);
-    localStorage.setItem(STORAGE_KEY_RECORDS, JSON.stringify(next));
-    localStorage.setItem('pet_photo_count', String(next.length));
-    localStorage.setItem(
+    writeStorageText(STORAGE_KEY_RECORDS, JSON.stringify(next));
+    writeStorageText('pet_photo_count', String(next.length));
+    writeStorageText(
       'pet_photo_latest_summary',
       `${postcard.petName} · ${postcard.activity || postcard.scene} · ${postcard.mood}`,
     );
     return next.length;
   } catch (error) {
-    console.warn('[pet-photo] localStorage postcard save skipped:', error);
+    console.warn('[pet-photo] postcard save skipped:', error);
     return 1;
   }
 }
 
 export function loadLocalPetSummary() {
-  try {
-    const count = Number(localStorage.getItem('pet_photo_count') || '0');
-    const latest = localStorage.getItem('pet_photo_latest_summary') || '小杜 · 日常遛狗 · 开心撒欢';
-    return {
-      count: Number.isFinite(count) ? count : 0,
-      latest,
-    };
-  } catch (_) {
-    return { count: 0, latest: '小杜 · 日常遛狗 · 开心撒欢' };
-  }
+  const count = Number(readStorageText('pet_photo_count') || '0');
+  const latest = readStorageText('pet_photo_latest_summary') || '小杜 · 日常遛狗 · 开心撒欢';
+  return {
+    count: Number.isFinite(count) ? count : 0,
+    latest,
+  };
 }
 
 export async function fetchCloudPets() {
   const { url } = getBackendConfig();
   try {
-    const res = await fetch(`${url}/api/pets`, { method: 'GET', headers: buildHeaders(), timeout: 4000 });
+    const res = await fetch(`${url}/api/pets`, { method: 'GET', headers: buildHeaders(), timeout: 2500 });
     if (!res.ok) return null;
     const data = await res.json();
     return Array.isArray(data?.pets) ? data.pets : null;
@@ -129,7 +163,7 @@ export async function lookupCloudPetByName(name) {
   try {
     const res = await fetch(
       `${url}/api/pet/lookup?name=${encodeURIComponent(name)}`,
-      { method: 'GET', headers: buildHeaders(), timeout: 4000 },
+      { method: 'GET', headers: buildHeaders(), timeout: 2500 },
     );
     if (!res.ok) return { ok: false, found: false, pet: null };
     const data = await res.json();
@@ -146,7 +180,7 @@ export async function requestCloudPostcardPreview(payload) {
       method: 'POST',
       headers: buildHeaders(),
       body: JSON.stringify(payload),
-      timeout: 8000,
+      timeout: 6000,
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -176,7 +210,7 @@ export async function commitCloudPostcard(draft) {
       method: 'POST',
       headers: buildHeaders(),
       body: JSON.stringify({ draftId: draft.draftId }),
-      timeout: 8000,
+      timeout: 6000,
     });
     if (!res.ok) return { synced: false, localCount, error: `HTTP ${res.status}` };
     const data = await res.json();
@@ -194,7 +228,7 @@ export async function discardCloudPostcardDraft(draftId) {
       method: 'POST',
       headers: buildHeaders(),
       body: JSON.stringify({ draftId }),
-      timeout: 4000,
+      timeout: 3000,
     });
   } catch (_) {
     // Ignore discard errors.
@@ -208,7 +242,7 @@ export async function uploadPetVideoAndGenerateClip(payload) {
       method: 'POST',
       headers: buildHeaders(),
       body: JSON.stringify(payload),
-      timeout: 12000,
+      timeout: 10000,
     });
     if (!res.ok) return { synced: false, error: `HTTP ${res.status}` };
     const data = await res.json();
@@ -237,7 +271,7 @@ export function pushHudTelemetry(eventPayload) {
         at: new Date().toISOString(),
         ...eventPayload,
       }),
-      timeout: 3000,
+      timeout: 2500,
     }).catch(() => {});
   } catch (_) {
     // Non-blocking telemetry.
@@ -250,5 +284,5 @@ export function formatShortHost() {
 }
 
 export function canScanQr() {
-  return typeof BarcodeDetector === 'function' && typeof wx !== 'undefined';
+  return Boolean(getBarcodeDetectorCtor()) && typeof wx !== 'undefined';
 }

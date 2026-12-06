@@ -1,11 +1,12 @@
 {
   "name": "rokid-pet-photo",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": true,
-  "description": "Standalone Rokid Glasses AIUI 0.21 full-voice Pet Photo & Growth agent (.aix) + zero-dependency Node.js SSE editorial pet journal workbench.",
+  "description": "Standalone Rokid Glasses AIUI 0.21 full-voice Pet Photo & Growth Postcard agent (.aix) + zero-dependency Node.js SSE editorial pet journal workbench.",
   "scripts": {
     "check": "npx -y @yodaos-pkg/aix-cli check app",
     "pack": "npx -y @yodaos-pkg/aix-cli pack app -o dist/pet-photo.aix",
+    "preview": "npx -y @yodaos-pkg/aix-cli preview dist/pet-photo.aix",
     "dev:companion": "node companion-web/server.js"
   }
 }

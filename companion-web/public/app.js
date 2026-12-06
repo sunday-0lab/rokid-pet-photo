@@ -107,6 +107,7 @@
     if (!pet) return;
 
     const petRecordsCount = state.records.filter((r) => r.petId === pet.id).length;
+    state.activeDossierPetId = pet.id;
     $('heroDossierCode').textContent = `ARCHIVE ${String(pet.id || '01').toUpperCase()} · CLOUD SYNCED`;
     $('heroPetName').textContent = pet.name;
     $('heroPetDays').textContent = `相伴第 ${pet.companionDays || 365} 天`;
@@ -120,6 +121,8 @@
     $('heroPetTraits').innerHTML = (pet.traits || [])
       .map((t) => `<span class="trait-stamp">${escapeHtml(t)}</span>`)
       .join('');
+    const launchBtn = $('btnLaunchPetCapture');
+    if (launchBtn) launchBtn.textContent = `调取「${pet.name}」进入眼镜拍照`;
 
     if (!record) return;
     const dateShort = String(record.capturedAt || '2026-12-05').slice(0, 10).replace(/-/g, '.');
@@ -521,7 +524,7 @@
       window.PetQrEncoder.renderToCanvas(canvas, payload, {
         dark: '#1E1814',
         light: '#FFFFFF',
-        quietZone: 3,
+        quietZone: 4,
       });
     }
   }
@@ -1100,6 +1103,45 @@
         showToast('云端配对地址已更新，请用眼镜扫码绑定');
       }
     });
+
+    // Direct launch from Pet Dossier into locked Glasses Capture HUD
+    const launchBtn = $('btnLaunchPetCapture');
+    if (launchBtn) {
+      launchBtn.addEventListener('click', () => {
+        const pet = state.pets.find((p) => p.id === state.activeDossierPetId) || state.pets[0];
+        $('glassesModal').classList.remove('is-hidden');
+        if (pet) {
+          resetSim();
+          handleSimVoice(pet.name);
+        }
+      });
+    }
+
+    // Direct mouse click support on the 480x352 Glasses HUD canvas (pet rows & preview buttons)
+    const hudCanvas = $('glassesHudCanvas');
+    if (hudCanvas) {
+      hudCanvas.style.cursor = 'pointer';
+      hudCanvas.addEventListener('click', (ev) => {
+        const rect = hudCanvas.getBoundingClientRect();
+        const x = ((ev.clientX - rect.left) / rect.width) * 480;
+        const y = ((ev.clientY - rect.top) / rect.height) * 352;
+        if (sim.view === 'LOOKUP') {
+          state.pets.slice(0, 4).forEach((p, i) => {
+            const rowY = 98 + i * 44;
+            if (x >= 16 && x <= 464 && y >= rowY && y <= rowY + 38) {
+              sim.lookupFocus = i;
+              handleSimVoice(p.name);
+            }
+          });
+        } else if (sim.captureStage === 'POSTCARD_PREVIEW') {
+          if (y >= 270 && y <= 306) {
+            if (x >= 26 && x <= 156) handleSimVoice('保留');
+            else if (x >= 170 && x <= 300) handleSimVoice('补充');
+            else if (x >= 314 && x <= 444) handleSimVoice('重拍');
+          }
+        }
+      });
+    }
 
     // Glasses Modal
     $('btnOpenGlassesModal').addEventListener('click', () => $('glassesModal').classList.remove('is-hidden'));

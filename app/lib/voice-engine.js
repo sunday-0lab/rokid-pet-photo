@@ -4,61 +4,63 @@ const OPUS_MIME = 'audio/ogg;codecs=opus';
 const PREFERRED_VAD_SILENCE_MS = 800;
 const FRAME_MS = 250;
 const MAX_PENDING_BYTES = 128000;
+const MAX_AUTO_RESTART_ERRORS = 2;
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+let speechGuardTimer = null;
+let speechGuardResolve = null;
+
+function cancelActiveSpeechGuard() {
+  if (speechGuardTimer) {
+    clearTimeout(speechGuardTimer);
+    speechGuardTimer = null;
+  }
+  if (speechGuardResolve) {
+    const done = speechGuardResolve;
+    speechGuardResolve = null;
+    done();
+  }
+}
+
+export function interruptTtsGuard() {
+  cancelActiveSpeechGuard();
 }
 
 /**
- * Echo-safe TTS: synthesizes and waits for playback completion before opening the mic.
+ * Non-hanging TTS playback using official `speechSynthesis.speak(utterance, 'immediate')`
+ * with a short, immediately-cancelable echo guard so the wearer mic opens quickly (~0.8-2.4s)
+ * and never deadlocks the voice pipeline on glasses or preview hosts.
  */
-export async function speakAndWait(text) {
+export function speakAndWait(text) {
+  cancelActiveSpeechGuard();
   const clean = String(text || '').trim();
-  if (!clean) return;
-  const estimatedMs = Math.min(6500, Math.max(1000, clean.length * 205 + 320));
+  if (!clean) return Promise.resolve();
+
+  const hasSpeechApi = typeof speechSynthesis !== 'undefined'
+    && typeof SpeechSynthesisUtterance === 'function'
+    && typeof speechSynthesis.speak === 'function';
+
+  if (!hasSpeechApi) {
+    return Promise.resolve();
+  }
 
   try {
-    if (
-      typeof speechSynthesis !== 'undefined' &&
-      typeof SpeechSynthesisUtterance === 'function' &&
-      typeof speechSynthesis.synthesize === 'function' &&
-      typeof SpeechAudioPlayer === 'function'
-    ) {
-      const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang = 'zh-CN';
-      const task = await speechSynthesis.synthesize(utterance, { subtitles: 'none' });
-      const player = new SpeechAudioPlayer(task);
-      try {
-        player.play();
-        const meta = await Promise.race([
-          task.finished,
-          sleep(estimatedMs + 1200).then(() => ({ duration: estimatedMs / 1000 })),
-        ]);
-        const waitMs = meta && Number.isFinite(meta.duration) && meta.duration > 0
-          ? Math.min(7200, Math.round(meta.duration * 1000) + 200)
-          : estimatedMs;
-        await sleep(waitMs);
-      } finally {
-        try {
-          player.stop();
-          player.destroy();
-        } catch (_) {
-          // Ignore teardown errors.
-        }
-      }
-      return;
-    }
-
-    if (typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance === 'function') {
-      const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang = 'zh-CN';
-      speechSynthesis.speak(utterance, 'immediate');
-      await sleep(estimatedMs);
-    }
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = 'zh-CN';
+    speechSynthesis.speak(utterance, 'immediate');
   } catch (error) {
-    console.warn('[pet-photo] speakAndWait fallback:', error);
-    await sleep(500);
+    console.warn('[pet-photo] speechSynthesis.speak unavailable:', error?.message || error);
+    return Promise.resolve();
   }
+
+  const guardMs = Math.min(2400, Math.max(700, clean.length * 135));
+  return new Promise((resolve) => {
+    speechGuardResolve = resolve;
+    speechGuardTimer = setTimeout(() => {
+      speechGuardTimer = null;
+      speechGuardResolve = null;
+      resolve();
+    }, guardMs);
+  });
 }
 
 function isOggOpusHeader(buffer) {
@@ -100,13 +102,17 @@ function readResultSegment(event) {
   };
 }
 
+/**
+ * Audio constraint chain aligned with Rokid official `realtime-voice-intelligence/lib/asr.js`:
+ * explicitly uses `echoCancellation: false` on wearer mic to avoid device rejection.
+ */
 async function openWearerMicStream() {
   const devices = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
   if (!devices || typeof devices.getUserMedia !== 'function') {
     throw new Error('MIC_API_UNAVAILABLE');
   }
   const chain = [
-    { captureSource: 'microphone', microphoneMode: 'wearer', echoCancellation: true },
+    { captureSource: 'microphone', microphoneMode: 'wearer', echoCancellation: false },
     { captureSource: 'microphone', microphoneMode: 'wearer' },
     { captureSource: 'microphone' },
     true,
@@ -125,10 +131,35 @@ async function openWearerMicStream() {
   throw lastError || new Error('MIC_UNAVAILABLE');
 }
 
+function createRecognitionSessionSafe(options) {
+  try {
+    return new SpeechRecognitionSession(options);
+  } catch (error) {
+    if (options && options.phrases) {
+      const fallbackOptions = { ...options };
+      delete fallbackOptions.phrases;
+      return new SpeechRecognitionSession(fallbackOptions);
+    }
+    throw error;
+  }
+}
+
 export function createVadVoiceEngine() {
   let runToken = 0;
   let activeRun = null;
-  let hotwords = ['小杜', '年糕', '豆包', '可乐', '拍照', '进行拍照', '开始录像', '保留', '补充', '重拍', '跳过', '扫码配对', '换宠物'];
+  let restartTimer = null;
+  let consecutiveErrors = 0;
+  let hotwords = [
+    '小杜', '小度', '年糕', '豆包', '可乐',
+    '拍照', '进行拍照', '开始录像', '保留', '补充', '重拍', '跳过', '扫码配对', '换宠物',
+  ];
+
+  function clearRestartTimer() {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
 
   function stopTracks(stream) {
     if (!stream || typeof stream.getTracks !== 'function') return;
@@ -141,8 +172,7 @@ export function createVadVoiceEngine() {
     }
   }
 
-  function stop() {
-    runToken += 1;
+  function disposeActiveRun() {
     const run = activeRun;
     activeRun = null;
     if (!run) return;
@@ -172,6 +202,23 @@ export function createVadVoiceEngine() {
       }
     }
     stopTracks(run.stream);
+  }
+
+  function stop() {
+    runToken += 1;
+    clearRestartTimer();
+    disposeActiveRun();
+  }
+
+  function scheduleAutoRestart(token, handlers) {
+    if (!handlers.autoRestart || token !== runToken) return;
+    if (consecutiveErrors >= MAX_AUTO_RESTART_ERRORS) return;
+    clearRestartTimer();
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (token !== runToken) return;
+      start(handlers);
+    }, 380);
   }
 
   async function startVadStreaming(token, handlers) {
@@ -207,7 +254,7 @@ export function createVadVoiceEngine() {
       ? hotwords.slice(0, 24).map((phrase) => ({ phrase, boost: 5 }))
       : undefined;
 
-    const session = new SpeechRecognitionSession({
+    const session = createRecognitionSessionSafe({
       lang: 'zh-CN',
       interimResults: Boolean(caps.interimResults),
       audio: { mimeType: OPUS_MIME },
@@ -218,6 +265,7 @@ export function createVadVoiceEngine() {
 
     session.onresult = (event) => {
       if (token !== runToken) return;
+      consecutiveErrors = 0;
       const { index, text, isFinal } = readResultSegment(event);
       if (!text) return;
       if (isFinal) {
@@ -230,27 +278,36 @@ export function createVadVoiceEngine() {
     };
     session.onerror = (event) => {
       if (token !== runToken) return;
-      stop();
-      handlers.onError?.(event?.error || 'ASR_SESSION_ERROR');
+      consecutiveErrors += 1;
+      disposeActiveRun();
+      const errCode = event?.error || 'ASR_SESSION_ERROR';
+      handlers.onError?.(errCode);
+      scheduleAutoRestart(token, handlers);
     };
     session.onend = () => {
       if (token !== runToken) return;
-      stop();
+      disposeActiveRun();
       handlers.onEnd?.();
+      scheduleAutoRestart(token, handlers);
     };
 
     const recorder = new MediaRecorder(stream, { mimeType: OPUS_MIME });
     run.recorder = recorder;
     recorder.onstart = () => {
-      if (token === runToken) handlers.onStart?.('vad-stream');
+      if (token === runToken) {
+        consecutiveErrors = 0;
+        handlers.onStart?.('vad-stream');
+      }
     };
     recorder.ondataavailable = (event) => {
       if (token !== runToken || !event?.data?.size) return;
       const blob = event.data;
       run.pendingBytes += blob.size;
       if (run.pendingBytes > MAX_PENDING_BYTES) {
-        stop();
+        consecutiveErrors += 1;
+        disposeActiveRun();
         handlers.onError?.('ASR_BACKPRESSURE');
+        scheduleAutoRestart(token, handlers);
         return;
       }
       run.queue = run.queue.then(async () => {
@@ -265,22 +322,25 @@ export function createVadVoiceEngine() {
         run.pendingBytes -= blob.size;
       }).catch((err) => {
         if (token === runToken) {
-          stop();
+          consecutiveErrors += 1;
+          disposeActiveRun();
           handlers.onError?.(err?.message || 'ASR_WRITE_ERROR');
+          scheduleAutoRestart(token, handlers);
         }
       });
     };
     recorder.onerror = (event) => {
       if (token !== runToken) return;
-      stop();
+      consecutiveErrors += 1;
+      disposeActiveRun();
       handlers.onError?.(event?.error?.message || 'RECORDER_ERROR');
     };
     recorder.start(FRAME_MS);
   }
 
-  function startLegacyRecognition(token, handlers) {
-    if (typeof SpeechRecognition !== 'function') {
-      handlers.onError?.('VOICE_API_UNAVAILABLE');
+  function startLegacyRecognition(token, handlers, webHostUnsupported = false) {
+    if (typeof SpeechRecognition !== 'function' || webHostUnsupported) {
+      handlers.onError?.('WEB_PREVIEW_NO_ASR');
       return;
     }
     try {
@@ -292,10 +352,14 @@ export function createVadVoiceEngine() {
       activeRun = { recognition: rec };
 
       rec.onstart = () => {
-        if (token === runToken) handlers.onStart?.('speech-recognition');
+        if (token === runToken) {
+          consecutiveErrors = 0;
+          handlers.onStart?.('speech-recognition');
+        }
       };
       rec.onresult = (event) => {
         if (token !== runToken) return;
+        consecutiveErrors = 0;
         const { text, isFinal } = readResultSegment(event);
         if (!text) return;
         if (isFinal) handlers.onFinal?.(text);
@@ -304,37 +368,58 @@ export function createVadVoiceEngine() {
       rec.onerror = (event) => {
         if (token !== runToken) return;
         activeRun = null;
-        handlers.onError?.(event?.error || 'RECOGNITION_ERROR');
+        const code = String(event?.error || 'RECOGNITION_ERROR');
+        if (code === 'network' || code === 'not-allowed' || code === 'service-not-allowed') {
+          consecutiveErrors = MAX_AUTO_RESTART_ERRORS;
+          handlers.onError?.('WEB_PREVIEW_NO_ASR');
+          return;
+        }
+        if (code === 'no-speech') {
+          scheduleAutoRestart(token, handlers);
+          return;
+        }
+        consecutiveErrors += 1;
+        handlers.onError?.(code);
+        scheduleAutoRestart(token, handlers);
       };
       rec.onend = () => {
         if (token !== runToken) return;
         activeRun = null;
         handlers.onEnd?.();
+        scheduleAutoRestart(token, handlers);
       };
       rec.start();
     } catch (error) {
       activeRun = null;
-      handlers.onError?.(error?.message || 'RECOGNITION_START_FAILED');
+      handlers.onError?.('WEB_PREVIEW_NO_ASR');
     }
   }
 
   async function start(handlers = {}) {
-    stop();
+    clearRestartTimer();
+    disposeActiveRun();
     const token = ++runToken;
+    let webHostUnsupported = false;
+
     if (typeof SpeechRecognitionSession === 'function' && typeof SpeechRecognitionSession.getCapabilities === 'function') {
       try {
         await startVadStreaming(token, handlers);
         return;
       } catch (error) {
-        console.warn('[pet-photo] VAD fallback:', error?.message || error);
+        const msg = String(error?.message || error || '');
+        if (/not configured on Web host/i.test(msg)) {
+          webHostUnsupported = true;
+        }
+        console.warn('[pet-photo] VAD fallback:', msg);
         if (token !== runToken) return;
       }
     }
-    startLegacyRecognition(token, handlers);
+    startLegacyRecognition(token, handlers, webHostUnsupported);
   }
 
   function setHotwords(petNames = []) {
     const base = [
+      '小杜', '小度', '年糕', '豆包', '可乐',
       '拍照', '进行拍照', '开始录像', '录像', '摄影',
       '保留', '补充', '修改', '重拍', '跳过', '换宠物', '扫码配对', '绑定云端', '刷新档案',
     ];
@@ -345,6 +430,7 @@ export function createVadVoiceEngine() {
     start,
     stop,
     setHotwords,
+    resetErrors: () => { consecutiveErrors = 0; },
     isActive: () => Boolean(activeRun),
   };
 }

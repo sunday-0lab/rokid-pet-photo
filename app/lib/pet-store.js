@@ -1,10 +1,19 @@
-const STORAGE_KEY_PETS = 'pet_photo_cloud_cache_v3';
+import wx from 'wx';
+
+const STORAGE_KEY_PETS = 'pet_photo_cloud_cache_v4';
+
+const BUILTIN_HOMOPHONES = {
+  xiaodu: ['小杜', '小度', '小渡', '小肚', '杜杜', '度度', '嘟嘟'],
+  niangao: ['年糕', '小年糕', '糕糕', '粘糕', '年高', '莲糕', '黏糕'],
+  doubao: ['豆包', '小豆包', '豆豆', '逗包', '豆宝', '兜包'],
+  kele: ['可乐', '小可乐', '乐乐', '可了', '科乐', '壳乐'],
+};
 
 export const DEFAULT_CLOUD_PETS = [
   {
     id: 'xiaodu',
     name: '小杜',
-    aliases: ['小杜', '杜杜'],
+    aliases: [...BUILTIN_HOMOPHONES.xiaodu],
     breed: '边境牧羊犬',
     gender: '弟弟',
     birthday: '2025-04-12',
@@ -23,7 +32,7 @@ export const DEFAULT_CLOUD_PETS = [
   {
     id: 'niangao',
     name: '年糕',
-    aliases: ['年糕', '小年糕', '糕糕'],
+    aliases: [...BUILTIN_HOMOPHONES.niangao],
     breed: '奶油柴犬',
     gender: '妹妹',
     birthday: '2025-08-05',
@@ -42,7 +51,7 @@ export const DEFAULT_CLOUD_PETS = [
   {
     id: 'doubao',
     name: '豆包',
-    aliases: ['豆包', '小豆包', '豆豆'],
+    aliases: [...BUILTIN_HOMOPHONES.doubao],
     breed: '威尔士柯基',
     gender: '弟弟',
     birthday: '2024-11-02',
@@ -61,7 +70,7 @@ export const DEFAULT_CLOUD_PETS = [
   {
     id: 'kele',
     name: '可乐',
-    aliases: ['可乐', '小可乐', '乐乐'],
+    aliases: [...BUILTIN_HOMOPHONES.kele],
     breed: '金毛寻回犬',
     gender: '弟弟',
     birthday: '2026-04-01',
@@ -79,26 +88,72 @@ export const DEFAULT_CLOUD_PETS = [
   },
 ];
 
+function enrichPetAliases(pet) {
+  if (!pet || typeof pet !== 'object') return pet;
+  const baseAliases = Array.isArray(pet.aliases) ? pet.aliases : [];
+  const extra = BUILTIN_HOMOPHONES[pet.id] || [];
+  const merged = Array.from(new Set([pet.name, ...baseAliases, ...extra].filter(Boolean)));
+  return {
+    ...pet,
+    aliases: merged,
+    traits: Array.isArray(pet.traits) ? [...pet.traits] : ['活力满满'],
+  };
+}
+
+function storageGet(key) {
+  try {
+    if (typeof wx?.getStorageSync === 'function') {
+      const val = wx.getStorageSync(key);
+      if (val !== undefined && val !== null && val !== '') return val;
+    }
+  } catch (_) {
+    // Fall back to localStorage.
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(key);
+      if (raw) return JSON.parse(raw);
+    }
+  } catch (_) {
+    // Ignore storage unavailability.
+  }
+  return null;
+}
+
+function storageSet(key, value) {
+  try {
+    if (typeof wx?.setStorageSync === 'function') {
+      wx.setStorageSync(key, value);
+    }
+  } catch (_) {
+    // Ignore wx storage errors.
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch (_) {
+    // Ignore localStorage quota issues.
+  }
+}
+
 export function loadCachedPets() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_PETS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    const cached = storageGet(STORAGE_KEY_PETS);
+    const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map(enrichPetAliases);
     }
   } catch (error) {
     console.warn('[pet-photo] loadCachedPets fallback:', error);
   }
-  return DEFAULT_CLOUD_PETS.map((p) => ({ ...p, aliases: [...p.aliases], traits: [...p.traits] }));
+  return DEFAULT_CLOUD_PETS.map(enrichPetAliases);
 }
 
 export function cacheCloudPets(pets) {
   if (!Array.isArray(pets) || pets.length === 0) return;
-  try {
-    localStorage.setItem(STORAGE_KEY_PETS, JSON.stringify(pets));
-  } catch (_) {
-    // Ignore storage quota issues.
-  }
+  const enriched = pets.map(enrichPetAliases);
+  storageSet(STORAGE_KEY_PETS, enriched);
 }
 
 export function extractPetNameFromSpeech(rawText) {
@@ -106,7 +161,7 @@ export function extractPetNameFromSpeech(rawText) {
   if (!text) return '';
   text = text.replace(/[，。！？、,.!?""''《》\s]+/g, '');
   text = text.replace(
-    /^(和乐奇|乐奇|嗨乐奇|帮我|请|我想|我要|给我|给|调用|选择|选|查一下|查找|查询|找一下|找|打开|宠物名字叫|宠物叫|名字叫|它叫|叫作|叫做|叫|是)/g,
+    /^(和乐奇|乐奇|嗨乐奇|帮我|请|我想|我要|给我|给|调取|调用|选择|选|查一下|查找|查询|找一下|找|打开|宠物名字叫|宠物叫|名字叫|它叫|叫作|叫做|叫|是)/g,
     '',
   );
   text = text.replace(
@@ -116,23 +171,42 @@ export function extractPetNameFromSpeech(rawText) {
   return text.trim().slice(0, 8);
 }
 
+const INDEX_PATTERNS = [
+  [/^(?:第?一|1号|01|一号|第一个|第一只)$/, 0],
+  [/^(?:第?二|2号|02|二号|第二个|第二只)$/, 1],
+  [/^(?:第?三|3号|03|三号|第三个|第三只)$/, 2],
+  [/^(?:第?四|4号|04|四号|第四个|第四只)$/, 3],
+  [/^(?:第?五|5号|05|五号|第五个|第五只)$/, 4],
+  [/^(?:第?六|6号|06|六号|第六个|第六只)$/, 5],
+];
+
 export function findPetInRoster(pets, rawText) {
   const list = Array.isArray(pets) ? pets : [];
   const clean = String(rawText || '').trim();
   if (!clean) return null;
 
-  for (const pet of list) {
-    if (pet.name === clean) return pet;
-    if (Array.isArray(pet.aliases) && pet.aliases.includes(clean)) return pet;
+  const stripped = clean.replace(/[，。！？、,.!?\s]+/g, '');
+  for (const [re, idx] of INDEX_PATTERNS) {
+    if (re.test(stripped) && list[idx]) return list[idx];
   }
+
   for (const pet of list) {
-    if (pet.name && clean.includes(pet.name)) return pet;
-    if (Array.isArray(pet.aliases) && pet.aliases.some((alias) => alias && clean.includes(alias))) {
+    if (pet.id === stripped || pet.name === stripped) return pet;
+    if (Array.isArray(pet.aliases) && pet.aliases.includes(stripped)) return pet;
+  }
+
+  for (const pet of list) {
+    if (pet.name && stripped.includes(pet.name)) return pet;
+    if (Array.isArray(pet.aliases) && pet.aliases.some((alias) => alias && stripped.includes(alias))) {
       return pet;
     }
   }
-  const extracted = extractPetNameFromSpeech(clean);
+
+  const extracted = extractPetNameFromSpeech(stripped);
   if (extracted) {
+    for (const [re, idx] of INDEX_PATTERNS) {
+      if (re.test(extracted) && list[idx]) return list[idx];
+    }
     for (const pet of list) {
       if (pet.name === extracted || (Array.isArray(pet.aliases) && pet.aliases.includes(extracted))) {
         return pet;

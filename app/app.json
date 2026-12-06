@@ -1,6 +1,6 @@
 {
   "agentName": "宠物拍照",
-  "agentDesc": "全语音控制宠物档案查询/新建、ImageCapture 拍照多轮语音日记与双控录像生成宠物成长主题片。",
+  "agentDesc": "云端建档、眼镜纯调用的独立宠物拍照与成长明信片应用：按姓名（如小杜/小度、年糕、豆包、可乐）调取宠物档案，支持静默拍照、一句话提取关键词生成头显明信片预览（保留/补充/重拍）与方案A原声录像。",
   "pages": [
     "pages/index/index"
   ],
@@ -10,7 +10,7 @@
       "family": "1x2",
       "placement": "persistent",
       "displayName": "宠物拍照档案",
-      "description": "实时显示当前关联宠物档案、最新成长记录与档案数量。"
+      "description": "实时显示当前关联宠物档案、最新成长明信片与档案数量。"
     }
   ],
   "permissions": [

@@ -74,6 +74,16 @@ function formatNow() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+function normalizeCapturedAt(raw) {
+  const text = String(raw || '').trim();
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return formatNow();
+  const year = Number(match[1]);
+  const nowYear = new Date().getFullYear();
+  if (year < 2024 || year > nowYear + 2) return formatNow();
+  return text;
+}
+
 function computeAgeAndDays(birthdayStr, fallbackAge = '1岁') {
   if (!birthdayStr) return { age: fallbackAge, companionDays: 365 };
   const born = new Date(birthdayStr);
@@ -134,10 +144,15 @@ function readJsonBody(req) {
 }
 
 function findPet(query) {
-  const clean = String(query || '').trim();
+  const clean = String(query || '').trim().replace(/[，。！？、,.!?\s]+/g, '');
   if (!clean) return null;
-  return store.pets.find(
+  const exact = store.pets.find(
     (p) => p.id === clean || p.name === clean || (Array.isArray(p.aliases) && p.aliases.includes(clean)),
+  );
+  if (exact) return exact;
+  return store.pets.find(
+    (p) => (p.name && clean.includes(p.name))
+      || (Array.isArray(p.aliases) && p.aliases.some((alias) => alias && clean.includes(alias))),
   ) || null;
 }
 
@@ -383,7 +398,7 @@ const server = http.createServer(async (req, res) => {
         keywords: Array.isArray(body.keywords) && body.keywords.length ? body.keywords : extracted.keywords,
         rawSpeech: body.rawSpeech || '',
         postcardQuote: extracted.postcardQuote,
-        capturedAt: body.capturedAt || formatNow(),
+        capturedAt: normalizeCapturedAt(body.capturedAt),
         wgs84Text: body.wgs84Text || '30.25961°N, 120.13026°E',
         address: body.address || '杭州市西湖区植物园 · 木栈道草坪',
         photoUrl: body.photoDataUrl || body.photoUrl || pickPetPhoto(extracted.activity, pet),
@@ -441,12 +456,13 @@ const server = http.createServer(async (req, res) => {
       const age = pet?.age || body.age || '1岁8个月';
       const scene = body.scene || pet?.defaultScene || '日常遛狗';
       const mood = body.mood || pet?.defaultMood || '开心撒欢';
+      const clipTime = normalizeCapturedAt(body.capturedAt);
       const clip = {
         id: `CLIP-PET-${Date.now().toString().slice(-5)}`,
         title: `${petName} · 12s 成长胶片主题短片`,
         subtitle: `${breed} (${age}) · ${scene} · 方案A原声留影`,
         durationSec: 12,
-        createdAt: body.capturedAt || formatNow(),
+        createdAt: clipTime,
         petName,
         breed,
         wgs84Text: body.wgs84Text || '30.25961°N, 120.13026°E',
@@ -474,7 +490,7 @@ const server = http.createServer(async (req, res) => {
             image: '/assets/pet-train.jpg',
             kicker: 'REEL 03 · ARCHIVAL EDITION',
             headline: `${petName}成长画册年度精选`,
-            caption: `${body.capturedAt || formatNow()} · 已自动归档`,
+            caption: `${clipTime} · 已自动归档`,
           },
         ],
       };
