@@ -101,6 +101,37 @@ export async function scanCloudPairingQr() {
     let parsedToken = '';
     if (raw.startsWith('{')) {
       const obj = JSON.parse(raw);
+      if (obj.type === 'pet-roster' && Array.isArray(obj.pets) && obj.pets.length > 0) {
+        const importedPets = obj.pets
+          .filter((item) => item && (item.n || item.name))
+          .map((item, idx) => {
+            const name = String(item.n || item.name).trim();
+            const aliases = Array.isArray(item.a || item.aliases)
+              ? (item.a || item.aliases).map((x) => String(x).trim()).filter(Boolean)
+              : [];
+            return {
+              id: String(item.id || `qr-pet-${idx + 1}`),
+              name,
+              aliases: Array.from(new Set([name, ...aliases])),
+              breed: String(item.b || item.breed || '萌宠伙伴'),
+              gender: String(item.g || item.gender || '弟弟'),
+              birthday: String(item.bd || item.birthday || '2025-05-01'),
+              age: String(item.ag || item.age || '1岁'),
+              companionDays: Number(item.d || item.companionDays) || 365,
+              weight: String(item.w || item.weight || ''),
+              coatColor: String(item.c || item.coatColor || '自然毛色'),
+              ownerName: String(item.o || item.ownerName || '主人'),
+              traits: Array.isArray(item.t || item.traits) ? (item.t || item.traits) : ['活力满满'],
+              defaultScene: String(item.s || item.defaultScene || '日常遛狗'),
+              defaultMood: String(item.m || item.defaultMood || '开心撒欢'),
+              postcardTheme: '森系胶片明信片',
+              photoUrl: '/assets/pet-xiaodu.jpg',
+            };
+          });
+        if (importedPets.length > 0) {
+          return { mode: 'offline-roster', pets: importedPets };
+        }
+      }
       parsedUrl = obj.url || obj.serverUrl || '';
       parsedToken = obj.token || '';
     } else if (/^https?:\/\//i.test(raw)) {
@@ -109,7 +140,7 @@ export async function scanCloudPairingQr() {
     if (!saveBackendConfig(parsedUrl, parsedToken)) {
       throw new Error('INVALID_PAIR_QR_CONTENT');
     }
-    return { url: parsedUrl, token: parsedToken };
+    return { mode: 'cloud', url: parsedUrl, token: parsedToken };
   } finally {
     if (stream && typeof stream.getTracks === 'function') {
       stream.getTracks().forEach((t) => {

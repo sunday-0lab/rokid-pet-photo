@@ -61,6 +61,11 @@
     [8, 242, 24, 2, [6, 24, 42]],
     [9, 292, 30, 2, [6, 26, 46]],
     [10, 346, 18, 4, [6, 28, 50]],
+    [11, 404, 20, 4, [6, 30, 54]],
+    [12, 466, 24, 4, [6, 32, 58]],
+    [13, 532, 26, 4, [6, 34, 62]],
+    [14, 581, 30, 4, [6, 26, 46, 66]],
+    [15, 655, 22, 6, [6, 26, 48, 70]],
   ];
 
   function pickVersion(byteLen) {
@@ -160,10 +165,10 @@
       setModule(i, 6, i % 2 === 0, true);
     }
 
-    // Alignment patterns
+    // Alignment patterns (skip only the 3 finder corners; middle row-6/col-6 patterns MUST overwrite timing cells)
     for (const r of alignPos) {
       for (const c of alignPos) {
-        if (isFunc[r][c]) continue;
+        if ((r <= 8 && c <= 8) || (r <= 8 && c >= size - 9) || (r >= size - 9 && c <= 8)) continue;
         for (let dr = -2; dr <= 2; dr += 1) {
           for (let dc = -2; dc <= 2; dc += 1) {
             const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
@@ -237,24 +242,23 @@
 
   function renderToCanvas(canvas, text, options = {}) {
     const { size, grid } = makeMatrix(text);
-    const ctx = canvas.getContext('2d');
-    const quiet = options.quietZone ?? 3;
+    const quiet = options.quietZone ?? 4;
     const total = size + quiet * 2;
-    const cw = canvas.width;
-    const cell = cw / total;
+    const minPx = options.minPixels || 320;
+    const cell = Math.max(4, Math.ceil(minPx / total));
+    const dim = total * cell;
+    canvas.width = dim;
+    canvas.height = dim;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
 
     ctx.fillStyle = options.light || '#FFFFFF';
-    ctx.fillRect(0, 0, cw, cw);
+    ctx.fillRect(0, 0, dim, dim);
     ctx.fillStyle = options.dark || '#1E1814';
     for (let r = 0; r < size; r += 1) {
       for (let c = 0; c < size; c += 1) {
         if (grid[r][c] === 1) {
-          ctx.fillRect(
-            Math.floor((c + quiet) * cell),
-            Math.floor((r + quiet) * cell),
-            Math.ceil(cell),
-            Math.ceil(cell),
-          );
+          ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
         }
       }
     }

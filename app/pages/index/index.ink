@@ -321,6 +321,20 @@ export default {
     try {
       const cfg = await scanCloudPairingQr();
       if (this.unloaded) return;
+      if (cfg && cfg.mode === 'offline-roster' && Array.isArray(cfg.pets) && cfg.pets.length > 0) {
+        this.pets = cfg.pets;
+        cacheCloudPets(cfg.pets);
+        this.updateHotwords();
+        this.setData({
+          cloudSyncTag: `QR SYNC (${cfg.pets.length})`,
+          statusBadge: 'IMPORT // OK',
+          errorBanner: '',
+          dialogPrompt: `已离线扫码导入 ${cfg.pets.length} 份宠物档案！`,
+          ...this.buildLookupRowsPatch(0),
+        });
+        this.speakThenListen(`已扫码导入 ${cfg.pets.length} 份电脑端宠物档案，请报宠物姓名。`);
+        return;
+      }
       this.setData({
         cloudHostLabel: formatShortHost(),
         statusBadge: 'PAIRED // OK',

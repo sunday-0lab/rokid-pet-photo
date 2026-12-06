@@ -20,16 +20,16 @@
 
 ---
 
-## 二、标准操作步骤与顺序
+## 二、最简单操作方式（Windows 免安装，双击网页直接用）
 
-### 第 1 步：启动电脑端（云端建档与画册工作台）
-1. 在项目根目录执行：
-   - macOS / Linux：`bash start-pc-workbench.sh`（或 `node companion-web/server.js`）
-   - Windows：双击 `start-pc-workbench.bat`
-2. 终端提示运行后，在电脑浏览器打开 `http://localhost:8788`（**请勿直接双击打开 `index.html`**）。
-3. 进入顶栏 **「建档与云端配对」**：
-   - 新建或编辑你的宠物档案（建议把容易被语音听错的同音字填在「语音别称」里，例如 `小杜` 填 `小度 杜杜`），点击 **「保存宠物档案并同步云端」**；
-   - 右侧会自动生成标准二维码（同 Wi-Fi 下自动使用局域网 IP；如需户外 4G/5G 使用，可填公网 HTTPS 地址并更新二维码）。
+### 第 1 步：打开电脑端工作台（无需装 Node.js、无需开黑窗）
+- **方式 A（推荐，直接点在线网页，连下载都省了）**：打开 GitHub Pages 在线版 `https://sunday-0lab.github.io/rokid-pet-photo/`
+- **方式 B（离线单文件，双击即开）**：在仓库根目录找到 [`pet-atelier.html`](./pet-atelier.html)，双击即可直接用 Edge / Chrome 打开操作（所有照片、3D 明信片、12s 影院、480×352 眼镜模拟器和二维码全部内嵌，自动保存在本地浏览器，支持 JSON 备份导出/导入）。
+- **在「建档与眼镜扫码」页建档**：
+  - 新建或编辑你的宠物档案（建议把同音字填入「语音别称」，例如 `小杜` 填 `小度 杜杜`），点击 **「保存宠物档案并刷新二维码」**；
+  - 右侧自动生成 **零服务器离线宠物名录二维码**（眼镜扫码直接导入宠物，无需电脑跑后台；如需后期对接云服务器实时回传，再在下方填公网 HTTPS 地址切换即可）。
+
+> （可选高级模式：如需在局域网里实时接收眼镜上传的实拍图，可运行 `node companion-web/server.js` 或双击 `start-pc-workbench.bat` 启动 8788 端口服务。）
 
 ### 第 2 步：安装并打开眼镜端 `dist/pet-photo.aix`
 1. 将仓库中的 `dist/pet-photo.aix` 安装到 Rokid Glasses（或在电脑上用 `npx -y @yodaos-pkg/aix-cli preview dist/pet-photo.aix` 本地预览）。
