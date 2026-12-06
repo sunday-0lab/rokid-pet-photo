@@ -1,6 +1,6 @@
 {
   "name": "rokid-pet-photo",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "description": "Standalone Rokid Glasses AIUI 0.21 full-voice Pet Photo & Growth Postcard agent (.aix) + zero-dependency Node.js SSE editorial pet journal workbench.",
   "scripts": {
