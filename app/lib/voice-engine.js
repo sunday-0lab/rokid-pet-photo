@@ -1,10 +1,10 @@
 import { extractPetNameFromSpeech, findPetInRoster } from './pet-store.js';
 
-const OPUS_MIME = 'audio/ogg;codecs=opus';
-const PREFERRED_VAD_SILENCE_MS = 800;
+const PREFERRED_MIMES = ['audio/ogg;codecs=opus', 'audio/wav'];
+const PREFERRED_VAD_SILENCE_MS = 850;
 const FRAME_MS = 250;
 const MAX_PENDING_BYTES = 128000;
-const MAX_AUTO_RESTART_ERRORS = 2;
+const MAX_AUTO_RESTART_ERRORS = 4;
 
 let speechGuardTimer = null;
 let speechGuardResolve = null;
@@ -26,9 +26,9 @@ export function interruptTtsGuard() {
 }
 
 /**
- * Non-hanging TTS playback using official `speechSynthesis.speak(utterance, 'immediate')`
- * with a short, immediately-cancelable echo guard so the wearer mic opens quickly (~0.8-2.4s)
- * and never deadlocks the voice pipeline on glasses or preview hosts.
+ * Play a concise TTS prompt without hanging and with an immediately cancelable guard.
+ * Note: caller keeps the hardware mic locked via voiceEngine.muteFor() instead of stopping MediaRecorder,
+ * so Rokid OS ("乐奇") never reclaims the microphone between prompts.
  */
 export function speakAndWait(text) {
   cancelActiveSpeechGuard();
@@ -52,7 +52,7 @@ export function speakAndWait(text) {
     return Promise.resolve();
   }
 
-  const guardMs = Math.min(2400, Math.max(700, clean.length * 135));
+  const guardMs = Math.min(2200, Math.max(650, clean.length * 125));
   return new Promise((resolve) => {
     speechGuardResolve = resolve;
     speechGuardTimer = setTimeout(() => {
@@ -72,6 +72,20 @@ function isOggOpusHeader(buffer) {
     (char, index) => bytes[offset + index] === char.charCodeAt(0),
   );
   return matches(0, 'OggS') && matches(packetOffset, 'OpusHead');
+}
+
+function pickSupportedAudioMime(capabilities) {
+  const formats = Array.isArray(capabilities?.audioFormats) ? capabilities.audioFormats : [];
+  const normalized = formats.map((f) => String(f?.mimeType || '').toLowerCase().replace(/\s/g, ''));
+  const Recorder = typeof MediaRecorder === 'undefined' ? null : MediaRecorder;
+  if (!Recorder) return '';
+
+  for (const candidate of PREFERRED_MIMES) {
+    const hostSupports = normalized.includes(candidate);
+    const recorderSupports = typeof Recorder.isTypeSupported !== 'function' || Recorder.isTypeSupported(candidate);
+    if (hostSupports && recorderSupports) return candidate;
+  }
+  return '';
 }
 
 function negotiateVadSegmentation(capabilities) {
@@ -104,7 +118,7 @@ function readResultSegment(event) {
 
 /**
  * Audio constraint chain aligned with Rokid official `realtime-voice-intelligence/lib/asr.js`:
- * explicitly uses `echoCancellation: false` on wearer mic to avoid device rejection.
+ * explicitly prefers `microphoneMode: 'wearer'` and `echoCancellation: false` to hold the mic reliably.
  */
 async function openWearerMicStream() {
   const devices = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
@@ -144,11 +158,20 @@ function createRecognitionSessionSafe(options) {
   }
 }
 
+/**
+ * Continuous Exclusive-Mic VAD Voice Engine:
+ * Holds `getUserMedia` + `MediaRecorder` + `SpeechRecognitionSession` continuously so Rokid OS ("乐奇")
+ * does not reclaim the microphone and pop out to web-search pet names or mood sentences.
+ * During brief TTS playback, use `muteFor(ms)` instead of `stop()` so the hardware mic lock stays intact.
+ */
 export function createVadVoiceEngine() {
   let runToken = 0;
   let activeRun = null;
   let restartTimer = null;
   let consecutiveErrors = 0;
+  let muteUntilTs = 0;
+  let currentHandlers = null;
+  let webHostUnsupported = false;
   let hotwords = [
     '小杜', '小度', '年糕', '豆包', '可乐',
     '拍照', '进行拍照', '开始录像', '保留', '补充', '重拍', '跳过', '扫码配对', '换宠物',
@@ -177,16 +200,6 @@ export function createVadVoiceEngine() {
     activeRun = null;
     if (!run) return;
 
-    if (run.recognition) {
-      run.recognition.onresult = null;
-      run.recognition.onerror = null;
-      run.recognition.onend = null;
-      try {
-        run.recognition.abort();
-      } catch (_) {
-        // Ignore abort errors.
-      }
-    }
     if (run.writer) {
       try {
         Promise.resolve(run.writer.abort()).catch(() => {});
@@ -206,30 +219,47 @@ export function createVadVoiceEngine() {
 
   function stop() {
     runToken += 1;
+    muteUntilTs = 0;
     clearRestartTimer();
     disposeActiveRun();
   }
 
+  function muteFor(ms) {
+    const duration = Number(ms) || 0;
+    if (duration <= 0) {
+      muteUntilTs = 0;
+      return;
+    }
+    muteUntilTs = Math.max(muteUntilTs, Date.now() + duration);
+  }
+
+  function unmuteNow() {
+    muteUntilTs = 0;
+  }
+
+  function isMuted() {
+    return Date.now() < muteUntilTs;
+  }
+
   function scheduleAutoRestart(token, handlers) {
-    if (!handlers.autoRestart || token !== runToken) return;
+    if (!handlers?.autoRestart || token !== runToken || webHostUnsupported) return;
     if (consecutiveErrors >= MAX_AUTO_RESTART_ERRORS) return;
     clearRestartTimer();
+    const delayMs = 350 + consecutiveErrors * 300;
     restartTimer = setTimeout(() => {
       restartTimer = null;
       if (token !== runToken) return;
       start(handlers);
-    }, 380);
+    }, delayMs);
   }
 
   async function startVadStreaming(token, handlers) {
     const caps = await SpeechRecognitionSession.getCapabilities();
     if (token !== runToken) return;
-    const formats = Array.isArray(caps?.audioFormats) ? caps.audioFormats : [];
-    const supportsOpus = formats.some(
-      (f) => String(f?.mimeType || '').toLowerCase().replace(/\s/g, '') === OPUS_MIME,
-    );
-    if (!supportsOpus || typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported(OPUS_MIME)) {
-      throw new Error('OPUS_UNSUPPORTED');
+
+    const mimeType = pickSupportedAudioMime(caps);
+    if (!mimeType) {
+      throw new Error('AUDIO_FORMAT_UNSUPPORTED');
     }
 
     const segmentation = negotiateVadSegmentation(caps);
@@ -241,6 +271,7 @@ export function createVadVoiceEngine() {
 
     const run = {
       stream,
+      mimeType,
       recorder: null,
       writer: null,
       queue: Promise.resolve(),
@@ -257,23 +288,33 @@ export function createVadVoiceEngine() {
     const session = createRecognitionSessionSafe({
       lang: 'zh-CN',
       interimResults: Boolean(caps.interimResults),
-      audio: { mimeType: OPUS_MIME },
+      audio: { mimeType },
       ...(segmentation ? { segmentation } : {}),
       ...(phrases ? { phrases } : {}),
     });
+
+    if (caps.contextUpdates && typeof session.updateContext === 'function') {
+      const petHint = hotwords.slice(0, 8).join('、');
+      Promise.resolve(session.updateContext([
+        { role: 'user', text: `我正在宠物拍照应用里报宠物姓名（${petHint}）或描述宠物此刻状态和心情` },
+        { role: 'assistant', text: '收到，我会准确识别宠物名字、拍照录像指令和心情描述' },
+      ])).catch(() => {});
+    }
+
     run.writer = session.audio.getWriter();
 
     session.onresult = (event) => {
       if (token !== runToken) return;
       consecutiveErrors = 0;
+      if (isMuted()) return;
       const { index, text, isFinal } = readResultSegment(event);
       if (!text) return;
       if (isFinal) {
         if (index <= run.lastFinalIndex) return;
         run.lastFinalIndex = index;
-        handlers.onFinal?.(text);
+        currentHandlers?.onFinal?.(text);
       } else {
-        handlers.onInterim?.(text);
+        currentHandlers?.onInterim?.(text);
       }
     };
     session.onerror = (event) => {
@@ -281,22 +322,22 @@ export function createVadVoiceEngine() {
       consecutiveErrors += 1;
       disposeActiveRun();
       const errCode = event?.error || 'ASR_SESSION_ERROR';
-      handlers.onError?.(errCode);
-      scheduleAutoRestart(token, handlers);
+      currentHandlers?.onError?.(errCode);
+      scheduleAutoRestart(token, currentHandlers);
     };
     session.onend = () => {
       if (token !== runToken) return;
       disposeActiveRun();
-      handlers.onEnd?.();
-      scheduleAutoRestart(token, handlers);
+      currentHandlers?.onEnd?.();
+      scheduleAutoRestart(token, currentHandlers);
     };
 
-    const recorder = new MediaRecorder(stream, { mimeType: OPUS_MIME });
+    const recorder = new MediaRecorder(stream, { mimeType });
     run.recorder = recorder;
     recorder.onstart = () => {
       if (token === runToken) {
         consecutiveErrors = 0;
-        handlers.onStart?.('vad-stream');
+        currentHandlers?.onStart?.(mimeType.includes('opus') ? 'vad-opus' : 'vad-wav');
       }
     };
     recorder.ondataavailable = (event) => {
@@ -306,8 +347,8 @@ export function createVadVoiceEngine() {
       if (run.pendingBytes > MAX_PENDING_BYTES) {
         consecutiveErrors += 1;
         disposeActiveRun();
-        handlers.onError?.('ASR_BACKPRESSURE');
-        scheduleAutoRestart(token, handlers);
+        currentHandlers?.onError?.('ASR_BACKPRESSURE');
+        scheduleAutoRestart(token, currentHandlers);
         return;
       }
       run.queue = run.queue.then(async () => {
@@ -315,7 +356,9 @@ export function createVadVoiceEngine() {
         const buf = await blob.arrayBuffer();
         if (token !== runToken) return;
         if (!run.headerSent) {
-          if (!isOggOpusHeader(buf)) throw new Error('INVALID_OPUS_HEADER');
+          if (mimeType === 'audio/ogg;codecs=opus' && !isOggOpusHeader(buf)) {
+            throw new Error('INVALID_OPUS_HEADER');
+          }
           run.headerSent = true;
         }
         await run.writer.write(buf);
@@ -324,8 +367,8 @@ export function createVadVoiceEngine() {
         if (token === runToken) {
           consecutiveErrors += 1;
           disposeActiveRun();
-          handlers.onError?.(err?.message || 'ASR_WRITE_ERROR');
-          scheduleAutoRestart(token, handlers);
+          currentHandlers?.onError?.(err?.message || 'ASR_WRITE_ERROR');
+          scheduleAutoRestart(token, currentHandlers);
         }
       });
     };
@@ -333,88 +376,56 @@ export function createVadVoiceEngine() {
       if (token !== runToken) return;
       consecutiveErrors += 1;
       disposeActiveRun();
-      handlers.onError?.(event?.error?.message || 'RECORDER_ERROR');
+      currentHandlers?.onError?.(event?.error?.message || 'RECORDER_ERROR');
+      scheduleAutoRestart(token, currentHandlers);
     };
     recorder.start(FRAME_MS);
   }
 
-  function startLegacyRecognition(token, handlers, webHostUnsupported = false) {
-    if (typeof SpeechRecognition !== 'function' || webHostUnsupported) {
-      handlers.onError?.('WEB_PREVIEW_NO_ASR');
-      return;
+  /**
+   * Ensure the exclusive hardware mic + SpeechRecognitionSession is running.
+   * If already running, simply updates handlers and keeps the mic stream uninterrupted (zero gap for 乐奇!).
+   */
+  async function ensureStarted(handlers = {}) {
+    currentHandlers = handlers;
+    if (activeRun && activeRun.recorder && activeRun.recorder.state === 'recording') {
+      return true;
     }
-    try {
-      const rec = new SpeechRecognition();
-      rec.lang = 'zh-CN';
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-      activeRun = { recognition: rec };
-
-      rec.onstart = () => {
-        if (token === runToken) {
-          consecutiveErrors = 0;
-          handlers.onStart?.('speech-recognition');
-        }
-      };
-      rec.onresult = (event) => {
-        if (token !== runToken) return;
-        consecutiveErrors = 0;
-        const { text, isFinal } = readResultSegment(event);
-        if (!text) return;
-        if (isFinal) handlers.onFinal?.(text);
-        else handlers.onInterim?.(text);
-      };
-      rec.onerror = (event) => {
-        if (token !== runToken) return;
-        activeRun = null;
-        const code = String(event?.error || 'RECOGNITION_ERROR');
-        if (code === 'network' || code === 'not-allowed' || code === 'service-not-allowed') {
-          consecutiveErrors = MAX_AUTO_RESTART_ERRORS;
-          handlers.onError?.('WEB_PREVIEW_NO_ASR');
-          return;
-        }
-        if (code === 'no-speech') {
-          scheduleAutoRestart(token, handlers);
-          return;
-        }
-        consecutiveErrors += 1;
-        handlers.onError?.(code);
-        scheduleAutoRestart(token, handlers);
-      };
-      rec.onend = () => {
-        if (token !== runToken) return;
-        activeRun = null;
-        handlers.onEnd?.();
-        scheduleAutoRestart(token, handlers);
-      };
-      rec.start();
-    } catch (error) {
-      activeRun = null;
-      handlers.onError?.('WEB_PREVIEW_NO_ASR');
-    }
+    return start(handlers);
   }
 
   async function start(handlers = {}) {
+    currentHandlers = handlers;
     clearRestartTimer();
     disposeActiveRun();
     const token = ++runToken;
-    let webHostUnsupported = false;
 
     if (typeof SpeechRecognitionSession === 'function' && typeof SpeechRecognitionSession.getCapabilities === 'function') {
       try {
         await startVadStreaming(token, handlers);
-        return;
+        return true;
       } catch (error) {
         const msg = String(error?.message || error || '');
         if (/not configured on Web host/i.test(msg)) {
           webHostUnsupported = true;
+          handlers.onError?.('WEB_PREVIEW_NO_ASR');
+          return false;
         }
-        console.warn('[pet-photo] VAD fallback:', msg);
-        if (token !== runToken) return;
+        console.warn('[pet-photo] exclusive VAD mic error:', msg);
+        if (token !== runToken) return false;
+        if (/NotAllowedError|InvalidStateError|interaction/i.test(msg)) {
+          handlers.onError?.('NEED_USER_GESTURE');
+        } else {
+          handlers.onError?.(msg || 'MIC_LOCK_RETRY');
+          scheduleAutoRestart(token, handlers);
+        }
+        return false;
       }
     }
-    startLegacyRecognition(token, handlers, webHostUnsupported);
+
+    webHostUnsupported = true;
+    handlers.onError?.('WEB_PREVIEW_NO_ASR');
+    return false;
   }
 
   function setHotwords(petNames = []) {
@@ -428,10 +439,16 @@ export function createVadVoiceEngine() {
 
   return {
     start,
+    ensureStarted,
     stop,
+    muteFor,
+    unmuteNow,
     setHotwords,
-    resetErrors: () => { consecutiveErrors = 0; },
-    isActive: () => Boolean(activeRun),
+    resetErrors: () => {
+      consecutiveErrors = 0;
+      webHostUnsupported = false;
+    },
+    isActive: () => Boolean(activeRun && activeRun.recorder && activeRun.recorder.state === 'recording'),
   };
 }
 

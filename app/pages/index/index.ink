@@ -421,34 +421,15 @@ export default {
     return st === 'READY' || st === 'ONE_LINE_VOICE' || st === 'POSTCARD_PREVIEW' || st === 'VIDEO_PAUSED';
   },
 
-  // --- Echo-Safe Speak -> Then Open Continuous Mic ---
-  async speakThenListen(ttsText, promptText, voiceLabel) {
-    const seq = ++this.speakSeq;
-    this.voiceEngine?.stop();
-    this.setData({
-      voiceActive: false,
-      ...(promptText ? { dialogPrompt: promptText } : {}),
-      ...(voiceLabel ? { voiceStateLabel: voiceLabel } : {}),
-    });
-
-    await speakAndWait(ttsText);
-    if (this.unloaded || seq !== this.speakSeq) return;
-    if (this.shouldKeepListening()) {
-      this.startListening();
-    }
-  },
-
-  startListening() {
-    if (this.unloaded || !this.voiceEngine || !this.shouldKeepListening()) return;
-    this.voiceEngine.resetErrors();
-    this.voiceEngine.start({
+  buildVoiceHandlers() {
+    return {
       autoRestart: true,
       onStart: (engineType) => {
         if (this.unloaded) return;
         this.setData({
           voiceActive: true,
           errorBanner: '',
-          asrEngineTag: engineType === 'vad-stream' ? 'VAD ON' : 'ASR ON',
+          asrEngineTag: engineType === 'vad-wav' ? 'MIC LOCK·WAV' : 'MIC LOCK',
         });
       },
       onInterim: (text) => {
@@ -469,38 +450,97 @@ export default {
           });
           return;
         }
+        if (errKey === 'NEED_USER_GESTURE') {
+          this.setData({
+            voiceActive: false,
+            asrEngineTag: '按确认键锁麦',
+            voiceStateLabel: '轻触镜腿任一键即可独占锁定麦克风，防止乐奇弹出',
+            errorBanner: '',
+          });
+          return;
+        }
         this.setData({
           voiceActive: false,
-          asrEngineTag: 'RETRY',
-          errorBanner: `拾音提示: ${errKey}`,
+          asrEngineTag: 'MIC RETRY',
+          errorBanner: `拾音重连中: ${errKey}`,
         });
       },
       onEnd: () => {
         if (!this.unloaded) this.setData({ voiceActive: false });
       },
-    });
+    };
   },
 
-  // --- Voice Wakeup ("乐奇" / Temple Long-Press): Intercept Host Default So OS Never Jumps Away ---
+  /**
+   * Hold continuous exclusive microphone ownership via SpeechRecognitionSession + MediaRecorder.
+   * Keeping the stream alive across prompts prevents Rokid OS ("乐奇") from reclaiming the mic and searching.
+   */
+  ensureExclusiveMicLock(fromUserGesture = false) {
+    if (this.unloaded || !this.voiceEngine || !this.shouldKeepListening()) return;
+    if (fromUserGesture) {
+      this.voiceEngine.resetErrors();
+    }
+    this.voiceEngine.ensureStarted(this.buildVoiceHandlers());
+  },
+
+  // --- Echo-Safe Speak While KEEPING Exclusive Hardware Mic Locked (Never Hand Back to 乐奇!) ---
+  async speakThenListen(ttsText, promptText, voiceLabel) {
+    const seq = ++this.speakSeq;
+    const clean = String(ttsText || '').trim();
+    const muteMs = Math.min(2400, Math.max(700, clean.length * 130));
+    this.voiceEngine?.muteFor(muteMs);
+    this.setData({
+      ...(promptText ? { dialogPrompt: promptText } : {}),
+      ...(voiceLabel ? { voiceStateLabel: voiceLabel } : {}),
+    });
+
+    // Lock the hardware mic immediately so 乐奇 cannot steal it during or after TTS.
+    if (this.shouldKeepListening()) {
+      this.ensureExclusiveMicLock(false);
+    }
+
+    await speakAndWait(clean);
+    if (this.unloaded || seq !== this.speakSeq) return;
+    this.voiceEngine?.unmuteNow();
+    if (this.shouldKeepListening()) {
+      this.ensureExclusiveMicLock(false);
+    }
+  },
+
+  startListening() {
+    if (this.unloaded || !this.voiceEngine || !this.shouldKeepListening()) return;
+    this.voiceEngine.unmuteNow();
+    this.voiceEngine.resetErrors();
+    this.voiceEngine.start(this.buildVoiceHandlers());
+  },
+
+  // --- Voice Wakeup ("乐奇" / Temple Long-Press): Intercept & Stop Propagation So OS Never Jumps Away ---
   onVoiceWakeup(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
     interruptTtsGuard();
+    this.voiceEngine?.unmuteNow();
     this.setData({ errorBanner: '' });
     if (this.data.activeView === 'CAPTURE' && this.data.captureStage === 'VIDEO_REC') {
       this.pauseVideoRecording();
       return;
     }
     this.setData({
-      voiceStateLabel: '已接管语音 · 请直接说宠名或指令',
-      asrEngineTag: 'LISTEN',
+      voiceStateLabel: '已独占锁定麦克风 · 请直接说宠名或心情，乐奇不会跳出',
+      asrEngineTag: 'MIC LOCK',
     });
-    this.startListening();
+    this.ensureExclusiveMicLock(true);
   },
 
   // --- Temple Physical Keys (Self-Managed Cursor, NO GlobalHook Double-Fire, 1s onShow Enter Guard) ---
   onKeyUp(event) {
     const code = event?.code;
     if (!code) return;
+
+    // Any real user key interaction is a valid gesture to lock exclusive mic ownership if not yet locked.
+    if (this.shouldKeepListening() && !this.voiceEngine?.isActive()) {
+      this.ensureExclusiveMicLock(true);
+    }
 
     if (code === 'ArrowUp' || code === 'ArrowDown') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
@@ -619,6 +659,7 @@ export default {
   onTapSelectPet(event) {
     if (!this.canTriggerAction()) return;
     interruptTtsGuard();
+    this.ensureExclusiveMicLock(true);
     const id = event?.currentTarget?.dataset?.id || event?.target?.dataset?.id;
     const found = (this.pets || []).find((p) => p.id === id);
     if (found) this.lockPetAndEnterCapture(found, 'ready', true);
@@ -776,7 +817,8 @@ export default {
       voiceStateLabel: '确认键执行高亮项 · 返回键换宠物',
     });
     this.drawHudFrame();
-    this.startListening();
+    this.voiceEngine?.unmuteNow();
+    this.ensureExclusiveMicLock(false);
   },
 
   cancelPreviewToReady() {
@@ -791,7 +833,7 @@ export default {
   returnToLookup() {
     this.speakSeq += 1;
     interruptTtsGuard();
-    this.voiceEngine?.stop();
+    this.voiceEngine?.muteFor(1500);
     if (this.data.captureStage === 'VIDEO_REC' || this.data.captureStage === 'VIDEO_PAUSED') {
       this.videoRecorder?.abort();
     }
@@ -823,13 +865,13 @@ export default {
     if (this.data.captureStage === 'CAPTURING' || this.data.captureStage === 'RENDERING_POSTCARD') return;
     this.speakSeq += 1;
     interruptTtsGuard();
-    this.voiceEngine?.stop();
+    // Keep mic locked (just mute transcript routing briefly during shutter) so 乐奇 never reclaims the mic!
+    this.voiceEngine?.muteFor(2500);
     this.releasePreviewBitmap();
 
     this.setData({
       captureStage: 'CAPTURING',
       statusBadge: 'SHUTTER // TAKE',
-      voiceActive: false,
       errorBanner: '',
       syncResultText: '',
       dialogPrompt: `正在为 ${this.data.petName} 静默拍摄并采集时间与 WGS-84 坐标...`,
@@ -909,7 +951,7 @@ export default {
   async buildAndPreviewPostcard(rawSpeech) {
     this.speakSeq += 1;
     interruptTtsGuard();
-    this.voiceEngine?.stop();
+    this.voiceEngine?.muteFor(2500);
 
     const pet = this.activePetObj || {
       id: this.data.petId,
@@ -1008,11 +1050,10 @@ export default {
     if (!this.currentDraft || this.data.captureStage === 'COMMITTING') return;
     this.speakSeq += 1;
     interruptTtsGuard();
-    this.voiceEngine?.stop();
+    this.voiceEngine?.muteFor(2500);
     this.setData({
       captureStage: 'COMMITTING',
       statusBadge: 'SYNC // ARCHIVE',
-      voiceActive: false,
       dialogPrompt: '正在正式保留明信片并同步至电脑时光画册...',
     });
 

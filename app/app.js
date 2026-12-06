@@ -50,6 +50,12 @@ export default {
     // Page lifecycle stops media/ASR resources.
   },
 
+  // App-level shield: intercept any unhandled voice/touch wakeup so Rokid OS ("乐奇") never pops out to search.
+  onVoiceWakeup(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+  },
+
   onError(error) {
     console.error('[pet-photo] runtime error:', error);
   },
